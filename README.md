@@ -16,6 +16,8 @@
 
 ---
 
+> **6.6.0:** adb and scrcpy keep to their newest releases by themselves (once a day, without stopping the adb server, also embedded), `turboadb update` / `version` / `tools status`, the head units' playback audio (`turboadb scrcpy --automotive-audio`, `turboadb audio` for a program that holds TurboADB), scrcpy's own error instead of "started", and each device's serial in the sidebar.
+>
 > **6.5.0:** for programs that drive adb through TurboADB: no adb.exe outlives a crashed host, every blocking call can be cancelled, timeouts and device problems are reported one way, boot waiting a test can rely on, and a UI-tree helper.
 >
 > **6.4.0:** a program that holds TurboADB learns how much room it needs and can make it; the Connect dialog follows devices while it is open, so a phone that reboots comes back to its list.
@@ -69,11 +71,12 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-6.5.0-win64.exe`** from the
+1. Download **`TurboADB-6.6.0-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
-   no administrator prompt, and it adds a desktop shortcut.
+   no administrator prompt, and it adds a desktop shortcut. From then on TurboADB
+   keeps them at their newest releases by itself, once a day.
 
 ### B · With pip — CLI, Python API, and GUI
 
@@ -81,7 +84,7 @@ TurboADB is published on GitHub Releases, not on PyPI, so pip installs the wheel
 attached to the release:
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.5.0/turboadb-6.5.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl
 ```
 
 On Windows this already includes the app: the package carries the same
@@ -91,7 +94,7 @@ replace the packaged file). To run the GUI from the Python code instead — on
 Linux or macOS, for example — add the GUI extra:
 
 ```bash
-pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.5.0/turboadb-6.5.0-py3-none-any.whl"
+pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl"
 ```
 
 Then use any of: `turboadb-gui` (the app), `turboadb <command>` (the CLI), or
@@ -875,13 +878,23 @@ deploy_serve(["lab-pc-01", "lab-pc-02"], "DOMAIN\\user", "password",
 updates it, refreshes `adb`/`scrcpy`, and restarts (with no newer TurboADB it
 still checks the tools). The standalone Windows app and a source checkout,
 which pip cannot update, are told when a newer version is out (at launch, on
-the version chip and by this check) and how to get it. The device tabs pause
-only while an update replaces adb or scrcpy. **Tools ▾ → Download and reinstall
-ADB and scrcpy…** refreshes only the tools.
+the version chip and by this check) and how to get it. adb and scrcpy are then
+checked in the **adb & scrcpy** window (also **Tools ▾ → adb & scrcpy…**): the
+copy in use, its release and the newest, every other copy on the PC, Update /
+Reinstall / Update all with progress and the real error. Updating never pauses
+the device tabs.
+
+adb and scrcpy also keep to their newest releases **by themselves**: once a day
+TurboADB installs Google's and scrcpy's newest release into `~/.turboadb/tools`
+(also when it runs inside another program), while the adb server keeps running,
+and the newest copy it has is the one it runs. **Settings › Tools** shows which
+adb and scrcpy run, and turns this off (as does `TURBOADB_AUTO_FETCH=0`).
 
 ```bash
 turboadb self-update      # upgrade TurboADB itself, then adb/scrcpy
-turboadb upgrade-tools    # only refresh adb/scrcpy
+turboadb update           # bring adb and scrcpy to their newest releases now
+turboadb version          # the releases of TurboADB, adb and scrcpy, and where they are
+turboadb tools status     # which copies run, the newest releases, every other copy
 turboadb doctor           # report what's installed / missing
 ```
 
@@ -903,7 +916,7 @@ shell  adb  logcat  logcat-clear  bugreport
 push  pull  ls  mkdir  touch  rm  mv  cp  stat  edit
 packages  install  uninstall  clear  start  start-activity  activity  stop
 grant  revoke  close-apps
-displays  screenshot  record  scrcpy  screen
+displays  screenshot  record  scrcpy  audio  screen
 key  text  tap  tap-burst  touch-device  swipe  scroll  media  brightness  notifications
 wifi  bluetooth  airplane  hotspot  mobile-data
 settings  open  search  camera  gallery  calculator
@@ -911,7 +924,7 @@ battery  health  build-info  getprop
 dial  call  answer  end-call  call-state  call-log  sms  send-sms  phone-support
 root  unroot  remount  access  make-writable  mount-rw  disable-verity  enable-verity  reboot
 forward  reverse  serve  deploy-serve
-doctor  fetch-tools  upgrade-tools  self-update  shortcut  gui
+doctor  fetch-tools  upgrade-tools  update  version  tools  self-update  shortcut  gui
 ```
 
 ## Python API notes

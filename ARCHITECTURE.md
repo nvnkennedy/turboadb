@@ -40,10 +40,14 @@ turboadb/
 ├── results.py         CommandResult/TransferResult/StreamResult/OperationResult, strip_ansi
 ├── exceptions.py      ADBError hierarchy
 ├── devices.py         enumerate devices; share/serve helpers (shared server, firewall, startup task)
-├── scrcpy.py          launch scrcpy; remote-tunnel + host resolution; software-render env
-├── tools.py           locate adb/scrcpy by absolute path (~/.turboadb/tools, PATH's folders, an SDK);
+├── scrcpy.py          launch scrcpy; remote-tunnel + host resolution; software-render env;
+│                      did it really start (wait_started) and scrcpy's own words when not (scrcpy_failure)
+├── audio.py           a device's playback audio through scrcpy, no window: WAV/Opus, live levels + PCM
+├── tools.py           locate adb/scrcpy by absolute path (the newest of winget's and ~/.turboadb/tools,
+│                      PATH's folders, an SDK); releases read from the executables (tool_version);
 │                      Windows' own programs by full path; the adb server's one starter and stopper; diagnose()
-├── toolsdl.py         download/upgrade adb + scrcpy into ~/.turboadb/tools, where a build exists and runs
+├── toolsdl.py         download/upgrade adb + scrcpy into ~/.turboadb/tools, where a build exists and runs;
+│                      the once-a-day automatic update (auto_update) that never stops the adb server
 ├── update.py          self-update: is a newer release out, can pip install it here, pip-upgrade, relaunch
 ├── proctree.py        end a process tree without taking down an adb server; the one way a child is stopped
 ├── touch.py           the pure parts of rapid tap bursts (see below)
@@ -140,8 +144,13 @@ A few rules hold across the methods:
 
 TurboADB never assumes the tools are installed. `tools.py` finds them, first hit
 wins: an explicit path, `TURBOADB_ADB` / `TURBOADB_SCRCPY`, the GUI's path
-setting, what winget installed, `~/.turboadb/tools`, a copy placed in the
-package, `PATH`, and the common SDK and install folders. An explicit path or an environment variable
+setting, TurboADB's own copy (what winget installed or `~/.turboadb/tools`,
+whichever is the newer release: `managed_copy` reads it from the executables
+with `tool_version`, cached per file), a copy placed in the package, `PATH`, and
+the common SDK and install folders. The last three are used only while
+TurboADB has no copy of its own, and their first use is logged as a warning
+(`_log_fallback`): a copy it does not keep up to date is never used silently.
+`locate` says which copy runs and why, `all_copies` lists every copy found. An explicit path or an environment variable
 that names no executable is an error, never a reason to fall through (a
 different adb would restart the server the chosen one started); a stale path in
 Settings is a preference, and is skipped with a warning.
@@ -163,14 +172,27 @@ same reason: named bare, a program of that name in the current folder runs in
 their place.
 
 TurboADB ships neither tool. On Windows `toolsdl.py` installs them through winget
-on the first run (`Google.PlatformTools`, `Genymobile.scrcpy`), and winget updates
-them. winget's change to `PATH` reaches only programs started after it, so
-`tools._winget_candidates` looks in winget's package folders instead. A copy
-winget holds comes before the cache, and is only ever updated by winget: a
-download would go to a folder looked at after it.
+on the first run (`Google.PlatformTools`, `Genymobile.scrcpy`). winget's change
+to `PATH` reaches only programs started after it, so
+`tools._winget_candidates` looks in winget's package folders instead.
 Where there is no winget, where it fails, and on the other systems, `toolsdl.py`
-downloads the publishers' archives into `~/.turboadb/tools` and can upgrade them,
-which is why a fresh install just works. Each
+downloads the publishers' archives into `~/.turboadb/tools`, which is why a
+fresh install just works.
+
+Updates (6.6.0) always go to `~/.turboadb/tools`, from the publishers:
+`update_tool` compares the copy that runs with Google's manifest or scrcpy's
+latest GitHub release, downloads and verifies the newer archive, and swaps it in
+while the adb server and any scrcpy keep running (`_swap_live_or_stopped`:
+Windows lets the folder of a running program be renamed, so the old copy runs
+on from `*.old` and every new start uses the new one; the server picks it up at
+its next start). The newer copy then wins over winget's by its release. Only an
+update allowed to (`stop_if_in_use`), and only when Windows refuses the swap,
+stops the server first. `auto_update` runs it once a day (`.update-check.json`
+in the tools folder; an hour later after a failed check), from the window at
+start and hourly (also embedded) and from the CLI's `scrcpy` / `audio`; the
+`.update.lock` file keeps two processes from swapping the same folder. A path
+set on purpose is never updated by itself. `tools_report` is what
+`turboadb tools status` and Settings > Tools show. Each
 is downloaded only where a build exists for the machine
 (`adb_download_supported()`: Windows, macOS and Linux on x86-64, Google's one
 Linux build; `scrcpy_download_supported()`: Windows). `ensure_tools` only ever
@@ -290,6 +312,7 @@ device_tab.py     per-device tab; connects in the background; hosts the sub-pane
   controls_panel.py the responsive grid of device controls
   phone_panel.py    dialer / calls / SMS
   mirror_panel.py   scrcpy launch (window / embedded / compat) + recording
+  tools_window.py   the adb & scrcpy window: copies in use, releases, updates (toolsdl)
     screencap_view.py the ADB screencap renderer, for builds where scrcpy does not run
     display_wall.py   every display side by side (IVI Displays); display_controls.py is a tile's key row
   device_commands.py ordered device commands off the UI thread; which display a key names

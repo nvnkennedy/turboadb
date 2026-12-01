@@ -522,7 +522,7 @@ def test_scrcpy_audio_options():
     assert "--audio-source=playback" in args
     assert "--audio-codec" in args and "aac" in args
     assert "--audio-bit-rate" in args and "192K" in args
-    assert "--audio-buffer" in args and "60" in args
+    assert "--audio-buffer=60" in args  # scrcpy's own form, as the head units' command writes it
     assert "--audio-output-buffer" in args and "15" in args
     assert "--audio-dup" in args
 

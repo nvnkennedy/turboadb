@@ -43,6 +43,14 @@ FONT_SIZE_MAX = 40
 # Values of the "screen_backend" setting; the first is the default.
 SCREEN_BACKENDS = ("scrcpy", "screencap")
 
+# The audio source "Car playback (automotive)": scrcpy's playback audio exactly as
+# confirmed on head units (ScrcpyOptions.use_automotive_audio),
+# also in Compatibility mode, where the other sources stay off.
+AUTOMOTIVE_AUDIO_SOURCE = "automotive"
+AUTOMOTIVE_AUDIO_LABEL = "Car playback (automotive)"
+AUTOMOTIVE_AUDIO_TIP = ("--audio-source=playback --audio-dup --require-audio --audio-buffer=50: "
+                        "the car keeps playing, also in Compatibility mode")
+
 DEFAULTS = {
     # Bumped when a stored value needs a one-time upgrade (see _load_cached).
     "settings_version": 4,
@@ -78,6 +86,7 @@ DEFAULTS = {
     "screen_backend": "scrcpy",
     "make_shortcut_first_run": True,
     "auto_update": True,  # check GitHub for a newer TurboADB at launch
+    "auto_update_tools": True,  # keep adb and scrcpy at their newest releases (once a day)
     # Ask whether a second open of the same device should create a terminal-only
     # tab.  The terminal session owns independent Android Shell/CMD/PowerShell
     # processes but does not duplicate the full device workspace.

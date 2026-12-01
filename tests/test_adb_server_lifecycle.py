@@ -467,20 +467,44 @@ def test_a_local_server_is_not_turned_into_a_shared_one(monkeypatch, tmp_path):
     assert order == [("stop", 5037), "swap"]
 
 
-def test_a_shared_server_that_cannot_come_back_is_reported(monkeypatch, tmp_path):
+def test_an_upgrade_leaves_a_shared_server_running(monkeypatch, tmp_path):
+    """6.6.0: an update swaps the new adb in while its server keeps running
+    (Windows lets the folder of a running program be renamed), so a shared
+    server is neither stopped nor restarted: other machines keep their
+    devices, and it runs the new adb from its next start."""
     order = []
     _fake_platform_tools_download(monkeypatch, tmp_path, order, shared=True)
-
-    def refuse(port, adb_path=None):
-        raise RuntimeError("port 5037 in use")
-
-    monkeypatch.setattr(devices, "restart_shared_server", refuse)
+    monkeypatch.setattr(toolsdl, "_require_runnable", lambda adb: None)
+    monkeypatch.setattr(devices, "restart_shared_server", lambda *a, **k: pytest.fail("restarted"))
     checks = {"adb": {"upgrade": True, "installed": "36.0.0", "latest": "37.0.1"},
               "scrcpy": {"upgrade": False}}
     result = toolsdl.upgrade_tools(checks=checks)
-    assert "adb" in result["updated"]
-    assert "could not be restarted" in result["errors"]["sharing"]
-    assert "port 5037 in use" in result["errors"]["sharing"]
+    assert "adb" in result["updated"] and result["errors"] == {}
+    assert order == ["swap"]
+
+
+def test_a_refused_swap_stops_the_server_only_when_allowed(monkeypatch, tmp_path):
+    """Only an update that may stop the server (stop_if_in_use) falls back to
+    the way before 6.6.0 when Windows refuses the swap; the automatic one
+    reports it and tries again later."""
+    order = []
+    _fake_platform_tools_download(monkeypatch, tmp_path, order, shared=False)
+    monkeypatch.setattr(toolsdl, "_require_runnable", lambda adb: None)
+    tries = []
+
+    def refused_once(new, dest):
+        tries.append(dest)
+        if len(tries) == 1:
+            raise toolsdl.ADBError("cannot replace platform-tools: in use")
+        order.append("swap")
+
+    monkeypatch.setattr(toolsdl, "_swap_dir", refused_once)
+    kept = toolsdl.update_tool("adb", latest="37.0.1", automatic=True)
+    assert kept["state"] == "failed" and "in use" in kept["error"] and order == []
+    tries.clear()
+    done = toolsdl.update_tool("adb", latest="37.0.1", stop_if_in_use=True)
+    assert done["state"] == "updated"
+    assert order == [("stop", 5037), "swap"]
 
 
 def test_a_failed_swap_still_brings_sharing_back(monkeypatch, tmp_path):

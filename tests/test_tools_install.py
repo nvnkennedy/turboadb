@@ -194,6 +194,7 @@ def update(monkeypatch, home):
     monkeypatch.setattr(toolsdl, "_extract_zip", extract)
     monkeypatch.setattr(toolsdl, "_swap_dir", swap)
     monkeypatch.setattr(toolsdl, "_sync_scrcpy_adb", lambda: None)
+    monkeypatch.setattr(toolsdl, "_require_runnable", lambda adb: None)
     monkeypatch.setattr(tools, "kill_adb_server", kill)
     monkeypatch.setattr(devices, "server_is_shared",
                         lambda port=5037, adb_path=None: port in world.shared)
@@ -205,10 +206,22 @@ _BOTH = {"adb": {"upgrade": True, "installed": "36.0.0", "latest": "37.0.1"},
          "scrcpy": {"upgrade": True, "installed": "3.0", "latest": "3.1"}}
 
 
-def test_updating_adb_and_scrcpy_restarts_a_shared_server_once(update):
-    """Each restart drops every other machine's shells, logcats and mirrors."""
+def test_updating_adb_and_scrcpy_leaves_a_shared_server_running(update):
+    """6.6.0: an update swaps both in while the server keeps running, so a
+    shared server is neither stopped nor restarted (each restart dropped every
+    other machine's shells, logcats and mirrors)."""
     result = toolsdl.upgrade_tools(checks=_BOTH)
     assert set(result["updated"]) == {"adb", "scrcpy"} and not result["errors"]
+    assert update.events == [("swap", "platform-tools"), ("swap", "scrcpy")]
+    assert update.shared == {5037}
+
+
+def test_reinstalling_both_restarts_a_shared_server_once(update):
+    """A reinstall (fetch-tools --force) still stops the server first: winget
+    replaces its copy in place.  Each restart drops every other machine's
+    shells, logcats and mirrors, so it comes back once, after both."""
+    result = toolsdl.fetch_tools(force=True)
+    assert result["adb"] and result["scrcpy"] and not result["errors"]
     shares = [e for e in update.events if e[0] == "share"]
     assert shares == [("share", 5037)]
     assert update.events[-1] == ("share", 5037)  # after both swaps
@@ -235,7 +248,7 @@ def test_every_restart_problem_is_reported(update, monkeypatch):
         raise RuntimeError(f"port {port} in use")
 
     monkeypatch.setattr(devices, "restart_shared_server", refuse)
-    problem = toolsdl.upgrade_tools(checks=_BOTH)["errors"]["sharing"]
+    problem = toolsdl.fetch_tools(force=True)["errors"]["sharing"]
     assert "port 5037 in use" in problem and "port 5050 in use" in problem
     assert "turboadb serve --port 5050" in problem
 

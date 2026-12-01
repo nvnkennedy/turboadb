@@ -407,17 +407,19 @@ def test_a_winget_that_cannot_say_gives_no_version(pc, monkeypatch):
     assert toolsdl.winget_latest("adb") is None
 
 
-def test_updates_are_only_offered_when_winget_has_them(pc, monkeypatch):
+def test_a_copy_from_winget_is_compared_with_the_publisher(pc, monkeypatch):
+    """6.6.0: an update installs the publisher's release (winget's lags by
+    days), so that is what a winget copy is compared with."""
     pc.unpack("Google.PlatformTools")
     pc.unpack("Genymobile.scrcpy")
     monkeypatch.setattr(toolsdl, "installed_adb_version", lambda _p=None: "37.0.2")
     monkeypatch.setattr(toolsdl, "installed_scrcpy_version", lambda _p=None: "5.0.1")
-    monkeypatch.setattr(toolsdl, "winget_latest", {"adb": "37.0.2", "scrcpy": "5.0.2"}.get)
-    monkeypatch.setattr(toolsdl, "latest_adb_version", lambda: "99.0.0")
-    monkeypatch.setattr(toolsdl, "latest_scrcpy_version", lambda: "99.0.0")
+    monkeypatch.setattr(toolsdl, "winget_latest", lambda _tool: pytest.fail("asked winget"))
+    monkeypatch.setattr(toolsdl, "latest_adb_version", lambda: "37.0.3")
+    monkeypatch.setattr(toolsdl, "latest_scrcpy_version", lambda: "5.0.1")
     checks = toolsdl.check_updates()
-    assert checks["adb"]["upgrade"] is False
-    assert checks["scrcpy"]["upgrade"] is True and checks["scrcpy"]["latest"] == "5.0.2"
+    assert checks["adb"]["upgrade"] is True and checks["adb"]["latest"] == "37.0.3"
+    assert checks["scrcpy"]["upgrade"] is False
 
 
 def test_a_publisher_s_copy_is_compared_with_the_publisher(pc, monkeypatch):

@@ -3,6 +3,120 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 6.6.0
+
+### New
+
+- **adb and scrcpy keep to their newest releases by themselves.** Once a day
+  TurboADB asks Google (platform-tools) and scrcpy's GitHub releases for the
+  newest release and installs it into `~/.turboadb/tools`, the place it can
+  always write to, also inside a program that holds it whose own
+  folder is read-only. The window does it at start and looks every hour (also
+  embedded in another program's window); `turboadb scrcpy` and `turboadb audio`
+  do it before they start. After a check that could not reach Google or GitHub
+  it tries again an hour later. Off with Settings › Tools › "Keep adb and
+  scrcpy up to date by themselves", or `TURBOADB_AUTO_FETCH=0`. A path set on
+  purpose (`TURBOADB_ADB`, `TURBOADB_SCRCPY`, Settings › Tools) is left as it is.
+- **An update never stops the adb server.** The new copy is verified (Google's
+  manifest checksum, scrcpy's `SHA256SUMS`) and swapped in while the server and
+  any scrcpy keep running from the old one: Windows lets the folder of a running
+  program be moved aside. No device tab, shell, logcat, shared server or test
+  run of a program that holds TurboADB loses its adb; the server runs the new adb from its next start, every new
+  adb command and scrcpy at once. The window's Upgrade no longer pauses the
+  device tabs for it.
+- **The newest copy is the one that runs.** Of the copies TurboADB keeps
+  (winget's and its tools folder's), the newer release runs, read from the
+  executables themselves; an older one is never used. A copy TurboADB does not
+  keep up to date (on PATH, in the Android SDK, bundled in the package) is used
+  only while it has none of its own, and never silently: the first use is logged
+  with where it came from.
+- **`turboadb update [adb|scrcpy|all]`**, with `--check` (only say whether a
+  newer release exists) and `--force`; **`turboadb version [adb|scrcpy|turboadb]`**:
+  the releases the executables report and where they are; **`turboadb tools
+  status`**: the adb and scrcpy that run, their releases, the newest ones, every
+  other copy on the PC with its release, the running adb server and the
+  automatic update. Python: `update_tool`, `check_tool`, `auto_update`,
+  `tools_report`, `tool_version`, `locate`.
+- **Every scrcpy start names the scrcpy and adb that run**, with their releases:
+  in the log (`turboadb.scrcpy`), in the session log's header, in the window's
+  log at each screen start (also embedded), and on `ScrcpySession`
+  (`scrcpy_path`, `scrcpy_version`, `adb_path`, `adb_version`, `command`).
+- **The head units' playback audio.** `turboadb scrcpy --automotive-audio` is
+  exactly `--audio-source=playback --audio-dup --require-audio --audio-buffer=50`,
+  the configuration confirmed on head units, with codec, bit rate and
+  buffers left to scrcpy; written out, `turboadb scrcpy --audio-source=playback
+  --audio-dup --require-audio --audio-buffer=50` gives the same command
+  (`--require-audio` is new). The window's audio source "Car playback
+  (automotive)" is the same (`ScrcpyOptions.use_automotive_audio`,
+  `AUTOMOTIVE_AUDIO_ARGS`).
+- **`turboadb audio`: the device's playback audio, with no window and no
+  video**, for a program that holds TurboADB. WAV (raw 48 kHz 16-bit stereo:
+  `level` events and the samples on a local TCP port, `--pcm-port`, as it
+  records) or Opus (scrcpy's own codec, nothing added to the four options).
+  `--json` prints one event a line (`starting` with the scrcpy and adb that run
+  and the whole command, `started`, `receiving`, `level`, `log`, `warning`,
+  `failed` with scrcpy's own error, `ended`); a line `stop` on stdin, the end of
+  a stdin pipe, Ctrl+C or `--duration` ends it, and the file is always finished.
+  scrcpy runs in the kill-on-close job, so it ends with the command. In Python:
+  `turboadb.audio.AudioCapture`, or `ADBHandler.capture_audio()`, with
+  `on_event` and `on_pcm`.
+- **`turboadb audio --pcm-out -`: raw PCM on stdout** (s16le, 48 kHz stereo, or
+  `--rate` / `--channels`), every message and `--json` event on stderr: what
+  a program that reads one command's stdout needs. Closing its
+  stdin, or the reader going away, ends it cleanly, and scrcpy with it.
+  `--pcm-out FILE` writes the samples to a file; `pcm_out=` in Python.
+- **Nothing piles up on disk however long a capture runs.** scrcpy records into
+  a pipe TurboADB owns (a named pipe on Windows, a FIFO elsewhere) instead of a
+  WAV that grew by about 11 MB a minute; TurboADB writes `--out` itself. A scrcpy
+  that cannot open the pipe makes the capture start again with a file it reads
+  as it grows (`warning` event `pipe-unavailable`; `TURBOADB_AUDIO_PIPE=0`).
+  Events are written by a thread of their own, so a program that reads them
+  late never stalls the samples.
+- **The "adb & scrcpy" window**: the one place the window shows and updates
+  the tools it drives, from Tools ▾, the menu bar's Tools menu, the ADB server
+  menu and Settings › Tools. For each: the copy in use, where it came from, its
+  release and the newest, the state (up to date / newer one out / an older copy
+  set on purpose runs / not found), every other copy on the PC and the adb
+  server; Update or Reinstall, Update all, a progress bar and the real error
+  under its tool, Check now, the automatic update on or off, Open tools folder
+  and Copy details. "Check for updates…" hands adb and scrcpy over to it after
+  TurboADB itself (no more progress box and "reinstall?" questions), and
+  "Download and reinstall ADB and scrcpy…" is gone.
+- **Machine-readable for another program's Updates page**: `turboadb tools
+  status --json` has a `tools` list, each with `name`, `path`, `source`,
+  `version`, `latest`, `state`, `error` and `copies`; `turboadb update --json`
+  prints one event a line (`checking`, `progress` with the percentage, a
+  `result` per tool, `done`).
+- **The sidebar shows each device's serial.** Connected devices show the serial
+  and state under the name, saved targets the serial (or host:port) under
+  theirs, on a line of their own that a narrow sidebar never cuts off; the
+  quick filter finds a saved target by its serial too.
+
+### Changed
+
+- **`turboadb scrcpy` says it started only once scrcpy really has**: its server
+  reached the device and it was still running a moment later. Otherwise it
+  prints scrcpy's own error line and output and exits `1`, `4` when it is the
+  audio (car playback needs Android 13) and `124` when scrcpy did not reach the
+  device in time (`--start-timeout`). It used to print "scrcpy launched" at once.
+  scrcpy's output goes to stderr; `--json` prints one line, `started` or
+  `failed` (with `--wait` then `ended`) instead of `{"ok": true, "result":
+  {"pid": N}}` (`result.pid` is still there).
+- **Compatibility mode keeps audio asked for on purpose.** On a car the screen
+  starts in Compatibility mode, which turned audio off whatever was chosen; now
+  "Car playback (automotive)" (or `--automotive-audio`, `--audio-source`) stays
+  on. Audio is a stream of its own, so the video profile is unchanged; the
+  other audio sources stay off there as before. A screen whose device refuses
+  the audio (scrcpy ends with `--require-audio`) starts again without audio, and
+  the log says why.
+- **Updates come from the publishers**: `upgrade-tools`, the window's Upgrade and
+  `self-update` compare with Google's and GitHub's newest release (winget's lags
+  by days) and install it into TurboADB's tools folder. A first install
+  (`fetch-tools`) still goes through winget.
+- `--audio-buffer` is written `--audio-buffer=N`, scrcpy's own form.
+- `doctor --json` also has `adb_release`, `adb_source`, `scrcpy_release` and
+  `scrcpy_source`.
+
 ## 6.5.0
 
 ### New

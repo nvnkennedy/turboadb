@@ -53,8 +53,10 @@ from .tools import (  # noqa: F401  (_exe re-exported for existing importers)
     clear_tools_cache,
     find_adb,
     find_scrcpy,
+    managed_copy,
     managed_tools_dir,
     parse_version,
+    tool_version,
     winget_copy,
 )
 
@@ -149,15 +151,15 @@ def scrcpy_dir() -> str:
 
 
 def managed_adb() -> str | None:
-    """The adb TurboADB looks after: winget's copy, else the one in the cache."""
-    p = os.path.join(adb_dir(), _exe("adb"))
-    return winget_copy("adb") or (p if os.path.isfile(p) else None)
+    """The adb TurboADB looks after: winget's copy or the one in the cache,
+    whichever is the newer release (see :func:`turboadb.tools.managed_copy`)."""
+    return managed_copy("adb")
 
 
 def managed_scrcpy() -> str | None:
-    """The scrcpy TurboADB looks after: winget's copy, else the one in the cache."""
-    p = os.path.join(scrcpy_dir(), _exe("scrcpy"))
-    return winget_copy("scrcpy") or (p if os.path.isfile(p) else None)
+    """The scrcpy TurboADB looks after: winget's copy or the one in the cache,
+    whichever is the newer release."""
+    return managed_copy("scrcpy")
 
 
 # --------------------------------------------------------------------------- #
@@ -723,8 +725,40 @@ def download_platform_tools(*, force: bool = False, reinstall: bool | None = Non
         return _install_platform_tools(zip_path, existing)
 
 
-def _install_platform_tools(zip_path: str, existing: str | None) -> str:
-    """Replace the managed platform-tools with those in *zip_path*."""
+def _swap_live_or_stopped(new_dir: str, dest: str, stop_server, *,
+                          live: bool, stop_if_in_use: bool) -> list:
+    """Put *new_dir* at *dest*; returns the shared servers stopped for it
+    (see :func:`_kill_adb_server`), to bring back afterwards.  *stop_server*
+    stops the adb server and returns those ports (None: nothing to stop, a
+    first install).
+
+    *live*: first without stopping the adb server.  Windows lets a folder be
+    renamed while a program in it runs (the adb server, a scrcpy), so the old
+    copy moves aside (``dest.old``) and keeps running from there while every
+    new start uses the new one; the server runs the new adb from its next
+    start.  Only when that swap is refused (a terminal's working folder is
+    inside, say) and *stop_if_in_use* allows it, the server stops first, as
+    before 6.6.0."""
+    if live:
+        try:
+            _swap_dir(new_dir, dest)
+            return []
+        except ADBError:
+            if not stop_if_in_use:
+                raise
+    shared = stop_server() if stop_server is not None else []
+    try:
+        _swap_dir(new_dir, dest)
+    except Exception:
+        _restore_shared_server(shared)  # the previous copy is still in place
+        raise
+    return shared
+
+
+def _install_platform_tools(zip_path: str, existing: str | None, *, live: bool = False,
+                            stop_if_in_use: bool = True) -> str:
+    """Replace the managed platform-tools with those in *zip_path* (*live*:
+    see :func:`_swap_live_or_stopped`)."""
     with _staging_dir() as tmp:
         # the zip contains a top-level "platform-tools/" folder
         staging = os.path.join(tmp, "new")
@@ -739,13 +773,10 @@ def _install_platform_tools(zip_path: str, existing: str | None) -> str:
         # before anything is stopped or replaced
         _chmod_x(staged)
         _require_runnable(staged)
-        # unlock adb.exe before the swap
-        shared = _kill_adb_server(existing) if existing else []
-        try:
-            _swap_dir(new_dir, adb_dir())
-        except Exception:
-            _restore_shared_server(shared)  # the previous adb is still in place
-            raise
+        # (without live: unlock adb.exe before the swap)
+        shared = _swap_live_or_stopped(
+            new_dir, adb_dir(), (lambda: _kill_adb_server(existing)) if existing else None,
+            live=live, stop_if_in_use=stop_if_in_use)
     # find_adb remembers its answer: a process that had found the system's adb
     # went on running that one beside the copy it had just installed
     clear_tools_cache()
@@ -988,8 +1019,10 @@ def _install_scrcpy_release(*, force: bool, on_progress, reinstall: bool | None 
         return _install_scrcpy(zip_path, existing)
 
 
-def _install_scrcpy(zip_path: str, existing: str | None) -> str:
-    """Replace the managed scrcpy with the one in *zip_path*."""
+def _install_scrcpy(zip_path: str, existing: str | None, *, live: bool = False,
+                    stop_if_in_use: bool = True) -> str:
+    """Replace the managed scrcpy with the one in *zip_path* (*live*: see
+    :func:`_swap_live_or_stopped`)."""
     with _staging_dir() as tmp:
         staging = os.path.join(tmp, "scrcpy-new")
         _extract_zip(zip_path, tmp, strip_top_to=staging)
@@ -998,13 +1031,10 @@ def _install_scrcpy(zip_path: str, existing: str | None) -> str:
                 "scrcpy downloaded but scrcpy.exe was not found in the archive (unexpected layout)."
             )
         # the scrcpy folder bundles its own adb.exe, which may be running as
-        # the server — stop it so the swap isn't blocked by a file lock
-        shared = _kill_adb_server() if existing else []
-        try:
-            _swap_dir(staging, scrcpy_dir())
-        except Exception:
-            _restore_shared_server(shared)
-            raise
+        # the server: without live, it stops so the swap isn't blocked
+        shared = _swap_live_or_stopped(
+            staging, scrcpy_dir(), (lambda: _kill_adb_server()) if existing else None,
+            live=live, stop_if_in_use=stop_if_in_use)
     clear_tools_cache()  # as for adb: the copy just installed is the one to find
     scr = managed_scrcpy()
     if not scr:
@@ -1162,10 +1192,10 @@ def _sync_scrcpy_adb() -> None:
 # version checks ("only download if there's a newer version")
 # --------------------------------------------------------------------------- #
 def installed_adb_version(adb_path: str | None = None) -> str | None:
+    """The release of *adb_path* (default: the adb TurboADB uses), read from
+    the executable (see :func:`turboadb.tools.tool_version`)."""
     try:
-        exe = adb_path or find_adb()
-        m = re.search(r"Version\s+(\d+\.\d+\.\d+)", _adb_version_output(exe))
-        return m.group(1) if m else None
+        return tool_version("adb", adb_path or find_adb())
     except Exception:
         return None
 
@@ -1262,13 +1292,10 @@ def _archive_to_download() -> dict:
 
 
 def installed_scrcpy_version(scrcpy_path: str | None = None) -> str | None:
+    """The release of *scrcpy_path* (default: the scrcpy TurboADB uses), read
+    from the executable (``scrcpy --version``)."""
     try:
-        exe = scrcpy_path or find_scrcpy()
-        out = subprocess.run(
-            [exe, "--version"], capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW
-        )
-        m = re.search(r"scrcpy\s+(\d+\.\d+(?:\.\d+)?)", out.stdout or out.stderr or "")
-        return m.group(1) if m else None
+        return tool_version("scrcpy", scrcpy_path or find_scrcpy())
     except Exception:
         return None
 
@@ -1308,11 +1335,12 @@ def check_updates() -> dict:
     ``supported`` says whether TurboADB can download that tool on this OS.
     Makes no changes.
 
-    ``latest`` comes from where the copy came from.  For one winget installed it
-    is the newest winget can deliver, so nothing is offered that it does not
-    have yet: a publisher's release reaches winget some days later.  For one
-    from the publisher it is the publisher's: winget can list a version the
-    publisher has withdrawn, and the update it offered would never arrive.
+    ``latest`` is the publisher's newest release (Google's platform-tools
+    manifest, scrcpy's latest GitHub release), whichever way the copy came:
+    an update installs the publisher's archive into TurboADB's tools folder
+    (see :func:`update_tool`), so that is what can be delivered.  Until 6.6.0
+    a copy from winget was compared with what winget had, which lags the
+    publisher by days.
 
     Only the MANAGED copy (the one an install replaces, and the one TurboADB
     prefers) is version-checked. ``installed`` is None when there is no managed
@@ -1324,8 +1352,8 @@ def check_updates() -> dict:
     a_path, s_path = managed_adb(), managed_scrcpy()
     ai = installed_adb_version(a_path) if a_path else None
     si = installed_scrcpy_version(s_path) if s_path else None
-    al = (winget_copy("adb") and winget_latest("adb")) or latest_adb_version()
-    sl = (winget_copy("scrcpy") and winget_latest("scrcpy")) or latest_scrcpy_version()
+    al = latest_adb_version()
+    sl = latest_scrcpy_version()
     return {
         "adb": {
             "installed": ai,
@@ -1347,19 +1375,26 @@ def check_updates() -> dict:
     }
 
 
-def upgrade_tools(*, on_progress=None, notify=None, checks: dict | None = None) -> dict:
+def upgrade_tools(*, on_progress=None, notify=None, checks: dict | None = None,
+                  stop_if_in_use: bool = False) -> dict:
     """Check for newer adb/scrcpy and download **only** the ones that are
     outdated (or missing). If everything's current, downloads nothing. Returns a
-    summary dict including the version check and what was updated.
+    summary dict including the version check and what was updated
+    (``results`` has :func:`update_tool`'s answer for each tool it updated).
 
     Pass *checks* (a :func:`check_updates` result) to reuse a check that was
     already made instead of querying the version sources twice. A tool is only
     considered where a prebuilt download exists for this machine (scrcpy on
-    Windows; adb see :func:`adb_download_supported`)."""
+    Windows; adb see :func:`adb_download_supported`).
+
+    Each update is :func:`update_tool`'s: the publisher's archive into
+    TurboADB's tools folder, swapped in while the adb server keeps running
+    (*stop_if_in_use*: see there)."""
     if checks is None:
         checks = check_updates()
     updated = {}
     errors = {}
+    results = {}
     tools = [
         tool
         for tool, downloadable in (("adb", adb_download_supported()),
@@ -1393,22 +1428,18 @@ def upgrade_tools(*, on_progress=None, notify=None, checks: dict | None = None) 
         if want_scrcpy:
             bits.append(f"scrcpy {checks['scrcpy']['installed']}→{checks['scrcpy']['latest']}")
         notify("Updating " + ", ".join(bits) + " …")
-    # An update, not a reinstall: where winget says it has nothing newer (its
-    # version check said otherwise, or the installed version could not be
-    # read), the copy that works is kept rather than taken away and put back.
     with _one_restart():
-        if want_adb:
-            try:
-                updated["adb"] = download_platform_tools(
-                    force=True, reinstall=False, on_progress=on_progress)
-            except Exception as exc:
-                errors["adb"] = str(exc)
-        if want_scrcpy:
-            try:
-                updated["scrcpy"] = download_scrcpy(
-                    force=True, reinstall=False, on_progress=on_progress)
-            except Exception as exc:
-                errors["scrcpy"] = str(exc)
+        for tool, wanted in (("adb", want_adb), ("scrcpy", want_scrcpy)):
+            if not wanted:
+                continue
+            # the check just said it is due: not asked a second time
+            result = update_tool(tool, latest=checks[tool].get("latest"), force=True,
+                                 on_progress=on_progress, stop_if_in_use=stop_if_in_use)
+            results[tool] = result
+            if result["updated"]:
+                updated[tool] = result["path"]
+            elif result["error"]:
+                errors[tool] = result["error"]
     _take_share_problem(errors)
     return {
         "checks": checks,
@@ -1416,7 +1447,480 @@ def upgrade_tools(*, on_progress=None, notify=None, checks: dict | None = None) 
         "errors": errors,
         "up_to_date": False,
         "unknown": unknown,
+        "results": results,
     }
+
+
+# --------------------------------------------------------------------------- #
+# One tool to its newest release, and the automatic update
+# --------------------------------------------------------------------------- #
+# Where each tool's newest release is read, for messages.
+_LATEST_SOURCE = {"adb": "Google's platform-tools list", "scrcpy": "scrcpy's GitHub releases"}
+# What a person gets the tool from where TurboADB downloads none.
+_NOT_DOWNLOADABLE = {
+    "adb": "Google builds no adb for this machine: update it with the system's package manager",
+    "scrcpy": "TurboADB downloads scrcpy on Windows only: update it with brew / apt",
+}
+
+
+def _downloadable(tool: str) -> bool:
+    return adb_download_supported() if tool == "adb" else scrcpy_download_supported()
+
+
+def _managed(tool: str) -> str | None:
+    return managed_adb() if tool == "adb" else managed_scrcpy()
+
+
+def _installed_version(tool: str, path: str | None) -> str | None:
+    if not path:
+        return None
+    return installed_adb_version(path) if tool == "adb" else installed_scrcpy_version(path)
+
+
+def _latest_version(tool: str) -> str | None:
+    return latest_adb_version() if tool == "adb" else latest_scrcpy_version()
+
+
+class UpdateBusy(ADBError):
+    """Another TurboADB process is updating adb or scrcpy right now."""
+
+
+# Held while an update downloads and swaps a tool in, by every TurboADB
+# process of this account (the GUI, one inside another program, a CLI): two swaps of the
+# same folder at once left one of them with half a copy.
+_UPDATE_LOCK_NAME = ".update.lock"
+# A lock this old belongs to a process that died in the middle of an update.
+_UPDATE_LOCK_STALE_S = 1800.0
+
+
+@contextmanager
+def _update_lock(wait: float):
+    """Hold the update lock of TurboADB's tools folder, waiting up to *wait*
+    seconds for another process's update; :class:`UpdateBusy` after that."""
+    path = os.path.join(_ensure_tools_dir(), _UPDATE_LOCK_NAME)
+    deadline = time.monotonic() + max(0.0, wait)
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                stale = time.time() - os.path.getmtime(path) > _UPDATE_LOCK_STALE_S
+            except OSError:
+                stale = False  # just let go of: try again
+            if stale:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() >= deadline:
+                raise UpdateBusy(
+                    "another TurboADB is updating adb / scrcpy right now; nothing was changed "
+                    "here, and that update brings the new version") from None
+            time.sleep(0.5)
+            continue
+        try:
+            os.write(fd, f"{os.getpid()} {time.time():.0f}".encode("ascii"))
+        finally:
+            os.close(fd)
+        break
+    try:
+        yield
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _download_adb_live(existing: str | None, on_progress, stop_if_in_use: bool) -> str:
+    """Google's newest platform-tools into TurboADB's tools folder, verified
+    against Google's manifest, swapped in while the adb server runs.  Returns
+    the adb just installed."""
+    archive = _archive_to_download()
+    url = archive.get("url") or PLATFORM_TOOLS_URLS[_os_key()]
+    if not archive.get("url"):
+        archive = {}
+        _log.warning("Could not read Google's platform-tools manifest; downloading the "
+                     "'latest' alias with no published checksum to verify it against.")
+    with _staging_dir() as tmp:
+        zip_path = os.path.join(tmp, "platform-tools.zip")
+        _download(url, zip_path, on_progress)
+        _check_zip(zip_path)
+        _verify_platform_tools(zip_path, archive)
+        _install_platform_tools(zip_path, existing, live=True, stop_if_in_use=stop_if_in_use)
+    return os.path.join(adb_dir(), _exe("adb"))
+
+
+def _download_scrcpy_live(existing: str | None, on_progress, stop_if_in_use: bool) -> str:
+    """scrcpy's newest Windows release into TurboADB's tools folder, checked
+    against the release's SHA256SUMS, swapped in while a scrcpy may run (it
+    keeps running from the old copy).  Returns the scrcpy just installed."""
+    with _SCRCPY_INSTALL_LOCK:
+        url, asset_name, sums_url = _scrcpy_assets()
+        with _staging_dir() as tmp:
+            zip_path = os.path.join(tmp, "scrcpy.zip")
+            _download(url, zip_path, on_progress)
+            _check_zip(zip_path)
+            if sums_url:
+                _verify_sha256(zip_path, asset_name, sums_url)
+            _install_scrcpy(zip_path, existing, live=True, stop_if_in_use=stop_if_in_use)
+    return os.path.join(scrcpy_dir(), _exe("scrcpy"))
+
+
+def _pinned(tool: str) -> str | None:
+    """The path set on purpose for *tool* (``TURBOADB_ADB`` / ``TURBOADB_SCRCPY``
+    or Settings > Tools) that TurboADB runs instead of its own, or None."""
+    from .tools import locate
+
+    where = locate(tool)
+    if where.get("source") in ("env", "setting") and where.get("path"):
+        return where["path"]
+    return None
+
+
+def update_tool(tool: str, *, force: bool = False, automatic: bool = False,
+                latest: str | None = None, on_progress=None, notify=None,
+                stop_if_in_use: bool = False) -> dict:
+    """Bring TurboADB's own *tool* (``"adb"`` or ``"scrcpy"``) to the
+    publisher's newest release.  Never raises; returns
+    ``{"tool", "state", "updated", "before", "after", "latest", "path",
+    "installed", "pinned", "error"}``.
+
+    *state* is ``"updated"``, ``"up-to-date"``, ``"unknown"`` (the newest
+    release could not be read: offline, a rate limit), ``"failed"``,
+    ``"busy"`` (another process is updating), ``"not-downloadable"`` or
+    ``"pinned"`` (automatic only: a path set on purpose is used, so nothing is
+    downloaded).  *before* / *after* are the releases the executables report
+    (``adb version``, ``scrcpy --version``), *path* the copy TurboADB runs
+    afterwards, *installed* the one just put in TurboADB's tools folder.
+
+    The publisher's archive (Google's platform-tools, Genymobile's GitHub
+    release) is verified and swapped into ``~/.turboadb/tools``, the place
+    TurboADB can always write to, also inside a frozen exe whose own folder
+    is read-only.  The adb server keeps running (it runs the new adb from its
+    next start); only with *stop_if_in_use*, and only when Windows refuses the
+    swap, is it stopped first.  *force* installs even when up to date or when
+    the newest release can't be read."""
+    if tool not in ("adb", "scrcpy"):
+        raise ValueError(f"no such tool: {tool!r} (adb or scrcpy)")
+    current = _managed(tool)
+    res = {"tool": tool, "state": None, "updated": False, "before": None, "after": None,
+           "latest": None, "path": current, "installed": None, "pinned": _pinned(tool),
+           "error": None}
+    res["before"] = _installed_version(tool, current)
+    if not _downloadable(tool):
+        res.update(state="not-downloadable", error=_NOT_DOWNLOADABLE[tool])
+        return res
+    if automatic and res["pinned"]:
+        res["state"] = "pinned"
+        return res
+    if latest is None:
+        latest = _latest_version(tool)
+    res["latest"] = latest
+    if latest is None and current and not force:
+        res.update(state="unknown", error=f"could not reach {_LATEST_SOURCE[tool]} to find the "
+                                          f"newest {tool}; nothing was changed")
+        return res
+    if (not force and current and res["before"] and latest
+            and parse_version(res["before"]) >= parse_version(latest)):
+        res["state"] = "up-to-date"
+        return res
+    if notify:
+        try:
+            notify(f"Updating {tool} {res['before'] or '(none)'} -> {latest or 'the newest'} …")
+        except Exception:
+            pass
+    try:
+        with _update_lock(0.0 if automatic else 900.0):
+            if tool == "adb":
+                installed = _download_adb_live(current, on_progress, stop_if_in_use)
+            else:
+                installed = _download_scrcpy_live(current, on_progress, stop_if_in_use)
+    except UpdateBusy as exc:
+        res.update(state="busy", error=str(exc))
+        return res
+    except Exception as exc:
+        res.update(state="failed", error=str(exc) or type(exc).__name__)
+        return res
+    clear_tools_cache()
+    res["installed"] = installed
+    res["path"] = _managed(tool) or installed
+    res["after"] = _installed_version(tool, res["path"])
+    res["updated"] = True
+    res["state"] = "updated"
+    _log.info("%s %s -> %s: %s", tool, res["before"] or "(none)", res["after"] or "?", res["path"])
+    return res
+
+
+def check_tool(tool: str) -> dict:
+    """What :func:`update_tool` would do for *tool*, without downloading:
+    the same dict, *state* ``"up-to-date"``, ``"update-available"``,
+    ``"missing"`` (TurboADB has no copy of its own), ``"unknown"`` or
+    ``"not-downloadable"``."""
+    current = _managed(tool)
+    res = {"tool": tool, "state": None, "updated": False, "before": None, "after": None,
+           "latest": None, "path": current, "installed": None, "pinned": _pinned(tool),
+           "error": None}
+    res["before"] = _installed_version(tool, current)
+    if not _downloadable(tool):
+        res.update(state="not-downloadable", error=_NOT_DOWNLOADABLE[tool])
+        return res
+    res["latest"] = _latest_version(tool)
+    if not current:
+        res["state"] = "missing"
+    elif res["latest"] is None:
+        res.update(state="unknown", error=f"could not reach {_LATEST_SOURCE[tool]} to find the "
+                                          f"newest {tool}")
+    elif res["before"] and parse_version(res["before"]) >= parse_version(res["latest"]):
+        res["state"] = "up-to-date"
+    else:
+        res["state"] = "update-available"
+    return res
+
+
+def record_update_results(results: dict, *, full: bool) -> None:
+    """Keep what an explicit ``turboadb update`` / ``--check`` found, for
+    ``tools status``.  *full* (both tools were brought up to date) also counts
+    as the automatic update's daily check; a ``--check`` never does (it
+    installed nothing, so the automatic update still has to)."""
+    if full:
+        _write_update_state(results)
+        return
+    state = read_update_state()
+    kept = state.get("results") or {}
+    for tool, r in results.items():
+        kept[tool] = {key: r.get(key) for key in ("state", "before", "after", "latest", "path",
+                                                   "error")}
+    state["results"] = kept
+    try:
+        _ensure_tools_dir()
+        tmp = _update_state_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=1)
+        os.replace(tmp, _update_state_path())
+    except Exception:
+        pass
+
+
+# How often the automatic update looks for newer releases, and how soon it
+# looks again after a check that could not reach Google or GitHub.
+AUTO_UPDATE_INTERVAL_S = 24 * 3600
+_RETRY_AFTER_FAILURE_S = 3600
+
+
+def _update_state_path() -> str:
+    return os.path.join(tools_dir(), ".update-check.json")
+
+
+def read_update_state() -> dict:
+    """What the last automatic update (or ``turboadb update``) found:
+    ``{"checked_at": epoch, "retry_at": epoch|None, "results": {tool: …}}``,
+    ``{}`` when none ran yet."""
+    try:
+        with open(_update_state_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_update_state(results: dict) -> None:
+    retry = any(r.get("state") in ("unknown", "failed", "busy") for r in results.values())
+    now = time.time()
+    state = {
+        "checked_at": now,
+        "retry_at": (now + _RETRY_AFTER_FAILURE_S) if retry else None,
+        "results": {
+            tool: {key: r.get(key) for key in ("state", "before", "after", "latest", "path",
+                                                "error")}
+            for tool, r in results.items()
+        },
+    }
+    try:
+        _ensure_tools_dir()
+        tmp = _update_state_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=1)
+        os.replace(tmp, _update_state_path())
+    except Exception:
+        pass
+
+
+def next_update_check(state: dict | None = None) -> float:
+    """When the automatic update looks for newer releases next (epoch)."""
+    state = read_update_state() if state is None else state
+    checked = state.get("checked_at")
+    if not isinstance(checked, (int, float)) or checked > time.time() + 60:
+        return 0.0  # never, or a clock that went back: now
+    retry = state.get("retry_at")
+    due = checked + AUTO_UPDATE_INTERVAL_S
+    return min(due, retry) if isinstance(retry, (int, float)) else due
+
+
+def update_due() -> bool:
+    return time.time() >= next_update_check()
+
+
+def auto_update_enabled() -> tuple:
+    """``(enabled, why_not)``: on unless ``TURBOADB_AUTO_FETCH=0`` or Settings >
+    Tools says "Keep adb and scrcpy up to date by themselves" is off."""
+    if not auto_fetch_enabled():
+        return False, "TURBOADB_AUTO_FETCH=0"
+    try:
+        from .gui import settings as settings_mod  # stdlib only
+
+        if not settings_mod.get("auto_update_tools", True):
+            return False, "Settings > Tools"
+    except Exception:
+        pass
+    return True, None
+
+
+def auto_update(*, force: bool = False, notify=None, on_progress=None,
+                tools=("adb", "scrcpy")) -> dict:
+    """The automatic update: when it is due (once every
+    :data:`AUTO_UPDATE_INTERVAL_S`, an hour after a check that failed), bring
+    adb and scrcpy to their newest releases with :func:`update_tool`.  Never
+    stops the adb server, never raises.
+
+    Returns ``{"ran": bool, "reason": "off"|"not-due"|None, "why": …,
+    "results": {tool: update_tool's answer}, "next_check": epoch}``.  The
+    GUI calls it at start and every hour (normal and embedded), the CLI
+    before ``scrcpy`` and ``audio``.  *force* checks although it is not due."""
+    enabled, why = auto_update_enabled()
+    if not enabled:
+        return {"ran": False, "reason": "off", "why": why, "results": {}, "next_check": None}
+    if not force and not update_due():
+        return {"ran": False, "reason": "not-due", "why": None, "results": {},
+                "next_check": next_update_check()}
+    results = {}
+    for tool in tools:
+        try:
+            results[tool] = update_tool(tool, automatic=True, notify=notify,
+                                        on_progress=on_progress)
+        except Exception as exc:  # never let it break what it runs before
+            results[tool] = {"tool": tool, "state": "failed", "updated": False,
+                             "error": str(exc), "before": None, "after": None,
+                             "latest": None, "path": None}
+    if not any(r.get("state") == "busy" for r in results.values()):
+        _write_update_state(results)
+    return {"ran": True, "reason": None, "why": None, "results": results,
+            "next_check": next_update_check()}
+
+
+def describe_update(result: dict) -> tuple:
+    """``(level, text)`` for one :func:`update_tool` answer, for a log line;
+    ``(None, "")`` when there is nothing worth saying (up to date)."""
+    tool = result.get("tool")
+    state = result.get("state")
+    if state == "updated":
+        return "OK", (f"{tool} {result.get('before') or '(none)'} -> {result.get('after') or '?'} "
+                      f"({result.get('path')})")
+    if state in ("failed", "unknown", "busy"):
+        return "WARNING", f"{tool}: not updated: {result.get('error')}"
+    return None, ""
+
+
+def tools_report(*, check: bool = False) -> dict:
+    """Everything ``turboadb tools status`` shows, as a dict: for adb and
+    scrcpy the copy TurboADB runs (path, release read from it, where it came
+    from), the newest release and whether it is that, every other copy found
+    with its release, the running adb server, and the automatic update.
+
+    Each tool (``report["adb"]``, ``report["scrcpy"]``, and both in
+    ``report["tools"]``) has ``name``, ``path``, ``source``, ``version``,
+    ``latest``, ``state`` (``up-to-date``, ``update-available``,
+    ``older-in-use``: a path set on purpose while a newer release is out or
+    on the PC, ``not-found``, ``unknown``: the newest not read yet,
+    ``not-downloadable``), ``error`` and ``copies`` (every copy found:
+    ``path``, ``source``, ``version``, ``in_use``, ``relation``).
+
+    *check* asks Google and GitHub for the newest releases now; otherwise
+    they are what the last check found.  Never starts an adb server."""
+    from . import __version__
+    from .tools import (SOURCE_TEXT, adb_server_status, adb_server_version, all_copies,
+                        local_adb_port, locate, _same_file)
+
+    saved = read_update_state()
+    enabled, why = auto_update_enabled()
+    report = {
+        "turboadb": {"version": __version__,
+                     "path": os.path.dirname(os.path.abspath(__file__)),
+                     "frozen": bool(getattr(sys, "frozen", False))},
+        "tools_folder": tools_dir(),
+        "auto_update": {
+            "enabled": enabled, "why_off": why,
+            "interval_hours": AUTO_UPDATE_INTERVAL_S // 3600,
+            "last_check": saved.get("checked_at"),
+            "next_check": next_update_check(saved) if enabled else None,
+        },
+    }
+    for tool in ("adb", "scrcpy"):
+        where = locate(tool)
+        path = where.get("path")
+        version = tool_version(tool, path) if path else None
+        if check:
+            latest = _latest_version(tool)
+        else:
+            latest = ((saved.get("results") or {}).get(tool) or {}).get("latest")
+        downloadable = _downloadable(tool)
+        pinned = where.get("source") in ("explicit", "env", "setting")
+        others = []
+        newest_other = None
+        for other, source in all_copies(tool):
+            if path and _same_file(other, path):
+                continue
+            other_version = tool_version(tool, other)
+            if version and other_version:
+                relation = ("older" if parse_version(other_version) < parse_version(version)
+                            else "same" if parse_version(other_version) == parse_version(version)
+                            else "newer")
+            else:
+                relation = "unknown"
+            if relation == "newer" and (newest_other is None or parse_version(other_version)
+                                        > parse_version(newest_other)):
+                newest_other = other_version
+            others.append({"path": other, "source": source,
+                           "source_text": SOURCE_TEXT.get(source, source),
+                           "version": other_version, "relation": relation, "in_use": False})
+        if not path:
+            state = "not-found"
+        elif pinned and ((latest and version and parse_version(version) < parse_version(latest))
+                         or newest_other):
+            state = "older-in-use"  # set on purpose, and a newer one is out or here
+        elif not downloadable and latest is None:
+            state = "not-downloadable"
+        elif latest is None:
+            state = "unknown"
+        elif version and parse_version(version) >= parse_version(latest):
+            state = "up-to-date"
+        else:
+            state = "update-available"
+        copies = ([{"path": path, "source": where.get("source"),
+                    "source_text": SOURCE_TEXT.get(where.get("source"), where.get("source")),
+                    "version": version, "relation": "in-use", "in_use": True}] if path else [])
+        report[tool] = {
+            "name": tool, "path": path, "version": version, "source": where.get("source"),
+            "source_text": SOURCE_TEXT.get(where.get("source"), where.get("source")),
+            "configured": where.get("configured"), "error": where.get("error"),
+            "note": where.get("note"), "latest": latest, "state": state,
+            "pinned": pinned, "newest_other": newest_other,
+            "downloadable": downloadable, "managed": managed_copy(tool),
+            "copies": copies + others, "others": others,
+        }
+    port = local_adb_port()
+    server = adb_server_status(port) or {}
+    protocol = adb_server_version(port)
+    running = server.get("executable")
+    report["adb_server"] = {
+        "port": port, "running": protocol is not None, "protocol": protocol,
+        "version": server.get("version"), "executable": running,
+        "same_as_adb": bool(running and report["adb"]["path"]
+                            and _same_file(running, report["adb"]["path"])),
+    }
+    report["tools"] = [report["adb"], report["scrcpy"]]  # the same two, as a list
+    return report
 
 
 def fetch_tools(

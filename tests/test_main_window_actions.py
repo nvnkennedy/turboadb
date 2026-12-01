@@ -263,11 +263,6 @@ def test_tool_downloads_free_their_progress_dialogs(qapp, window, monkeypatch):
                                         window._tools_done)
         assert window._dl.wait(5000)
         window._tools_done({"adb": "adb", "scrcpy": "scrcpy"})
-    for _ in range(2):
-        assert window._start_tools_task("upgrade", "Checking…", "TurboADB — upgrade",
-                                        window._upgrade_done)
-        assert window._dl.wait(5000)
-        window._upgrade_done({"updated": {}, "checks": {}})
     _free_deleted(qapp)
     assert window.findChildren(QProgressDialog) == []
     assert window._dlg is None
@@ -883,29 +878,17 @@ def _checks(adb=False, scrcpy=False):
             "scrcpy": tool("scrcpy", "3.0", "3.1", scrcpy)}
 
 
-@pytest.mark.parametrize("action", ["Download and reinstall ADB", "Check for updates"])
-def test_a_tools_update_pauses_the_device_tabs_as_a_restart_does(
-        qapp, window, monkeypatch, tools_task, action):
+def test_a_reinstall_pauses_the_device_tabs_as_a_restart_does(qapp, window, monkeypatch, tools_task):
     """It stops the adb server to replace adb.  The tabs went on: their shells
     ended, their shell-lost and reconnect paths ran plain adb commands, and
     adb started the server again itself, from the folder being replaced (the
     swap then failed), as a server TurboADB never recorded."""
-    from turboadb import toolsdl, update
-
     local, remote = _ServerTab(), _ServerTab("lab-pc")
     monkeypatch.setattr(window, "_device_tabs", lambda: [local, remote])
-    if action == "Download and reinstall ADB":
-        window._run_tools("fetch", "Downloading…", force=True)
-    else:
-        monkeypatch.setattr(update, "can_self_update", lambda: False)  # adb and scrcpy only
-        monkeypatch.setattr(update, "check", lambda: None)
-        monkeypatch.setattr(toolsdl, "check_updates", lambda: _checks(adb=True))
-        window.upgrade_tools_gui()
-        _deliver(qapp, window._upd_chk)
-        _deliver(qapp, window._tools_chk)  # a newer adb is out: the upgrade replaces it
+    window._run_tools("fetch", "Downloading…", force=True)
     task = window._dl
     assert task in tools_task.made
-    assert task.mode == ("fetch" if action.startswith("Download") else "upgrade")
+    assert task.mode == "fetch"
     assert local.events == ["paused"] and remote.events == []  # its server is not touched
     assert window._server_task_running()
     tools_task.release.set()
@@ -935,50 +918,56 @@ def blocked_copy(monkeypatch):
     return state
 
 
-def test_a_check_that_finds_nothing_to_update_leaves_the_device_tabs_alone(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
-    """Every tab on this PC's adb server was paused before the check ran: its
-    Android shell closed, whatever ran in it ended and Logcat suspended, and
-    then "ADB restarted…" and a reconnect, though nothing had been touched."""
+@pytest.fixture
+def tools_window_checks(monkeypatch):
+    """The adb & scrcpy window's checks, recorded instead of made."""
+    from turboadb.gui import tools_window
+
+    asked = []
+    monkeypatch.setattr(tools_window.ToolsWindow, "refresh",
+                        lambda self, check=False, then_update=False: asked.append((check, then_update)))
+    return asked
+
+
+def test_check_for_updates_hands_adb_and_scrcpy_to_their_window(
+        qapp, window, monkeypatch, blocked_copy, tools_window_checks):
+    """6.6.0: after TurboADB itself, Check for updates opens the adb & scrcpy
+    window, which checks them now and updates what is outdated there, with
+    its progress and errors under each tool: no progress box, no message box
+    ("up to date - reinstall?"), and no device tab paused."""
     local = _ServerTab()
     monkeypatch.setattr(window, "_device_tabs", lambda: [local])
     window._start_poll_timer()
     window.upgrade_tools_gui()
     _deliver(qapp, window._upd_chk)
-    assert local.events == []  # asking PyPI stops no server
+    assert tools_window_checks[-1] == (True, True)  # check now, then update what is outdated
+    first = window._tools_window
+    assert first.isVisible()
+    assert local.events == [] and window.boxes == []
     assert window._timer.isActive() and not window._server_task_running()
-    _deliver(qapp, window._tools_chk)
-    assert local.events == [] and tools_task.made == []  # nothing replaced, nobody paused
-    assert window._timer.isActive() and not window._server_task_running()
-    assert "[OK] adb & scrcpy match latest upstream versions." in window.logged
     _free_deleted(qapp)
     assert window.findChildren(QProgressDialog) == []
-    # a second check may start: the first one is over
+    # a second check brings the same window up again
     window.upgrade_tools_gui()
     assert window.logged[-1] == "Checking for updates…"
     _deliver(qapp, window._upd_chk)
-    _deliver(qapp, window._tools_chk)
+    assert window._tools_window is first and tools_window_checks[-1] == (True, True)
+    first.close()
 
 
-def test_a_newer_scrcpy_alone_pauses_the_tabs_too(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
-    """Its folder carries an adb of its own, which may be the running server:
-    replacing scrcpy stops the adb server as well."""
-    from turboadb import toolsdl
-
-    local = _ServerTab()
-    monkeypatch.setattr(window, "_device_tabs", lambda: [local])
-    monkeypatch.setattr(toolsdl, "check_updates", lambda: _checks(scrcpy=True))
-    window.upgrade_tools_gui()
-    _deliver(qapp, window._upd_chk)
-    _deliver(qapp, window._tools_chk)
-    assert local.events == ["paused"]
-    assert [task.mode for task in tools_task.made] == ["upgrade"]
-    assert tools_task.made[0].checks == _checks(scrcpy=True)  # not asked for a second time
+def test_the_window_opens_from_the_tools_menus(qapp, window, tools_window_checks):
+    labels = [a.text() for a in window.btn_upgrade.menu().actions()]
+    assert "adb & scrcpy (versions, updates)…" in labels
+    assert not any("Download and reinstall" in label for label in labels)
+    menus = [a.text() for a in window._srv_btn.menu().actions()]
+    assert "adb & scrcpy (versions, updates)…" in menus
+    win = window.open_tools_window()
+    assert window.open_tools_window() is win and tools_window_checks == [(False, False)]
+    win.close()
 
 
 def test_check_for_updates_tells_a_copy_pip_cannot_update_about_a_newer_release(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
+        qapp, window, monkeypatch, blocked_copy, tools_window_checks):
     """The standalone exe and a source checkout went straight on to adb and
     scrcpy and ended on "match latest upstream versions": not a word about a
     newer TurboADB, nor about why it is not installed from here."""
@@ -996,8 +985,8 @@ def test_check_for_updates_tells_a_copy_pip_cannot_update_about_a_newer_release(
     assert "99.0.0" in text and blocked_copy.reason in text
     assert window._status_version.tone() == "accent"
     assert "99.0.0 available" in window._status_version.text()
-    _deliver(qapp, window._tools_chk)  # adb and scrcpy are checked all the same
-    assert "[OK] adb & scrcpy match latest upstream versions." in window.logged
+    assert tools_window_checks[-1] == (True, True)  # adb and scrcpy are checked all the same
+    window._tools_window.close()
 
 
 def test_the_launch_check_tells_a_copy_pip_cannot_update_too(qapp, window, blocked_copy):
@@ -1009,90 +998,6 @@ def test_the_launch_check_tells_a_copy_pip_cannot_update_too(qapp, window, block
     assert window.logged[-1].startswith("[INFO] TurboADB 99.0.0 is available")
     assert blocked_copy.reason in window.logged[-1]
     assert "Upgrade button" not in window.logged[-1]  # which could not install it
-
-
-def test_a_tools_download_waits_for_a_check_that_is_still_checking(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
-    """The check shows the tools' progress dialog while it asks for the newest
-    versions, and no longer counted as a tool task.  "Download and reinstall"
-    chosen meanwhile took that dialog over: the check then closed the
-    download's, and its own stayed on screen for good."""
-    from turboadb import toolsdl
-
-    answered = threading.Event()
-
-    def check_updates():
-        answered.wait(10)
-        return _checks()
-
-    monkeypatch.setattr(toolsdl, "check_updates", check_updates)
-    window.upgrade_tools_gui()
-    _deliver(qapp, window._upd_chk)
-    try:
-        assert window._tools_chk.isRunning()
-        window._run_tools("fetch", "Downloading…", force=True)
-        assert tools_task.made == [] and "already running" in window.logged[-1]
-    finally:
-        answered.set()
-    _deliver(qapp, window._tools_chk)
-    assert "[OK] adb & scrcpy match latest upstream versions." in window.logged
-    _free_deleted(qapp)
-    assert window.findChildren(QProgressDialog) == []
-    window._run_tools("fetch", "Downloading…", force=True)  # the check is over
-    assert [task.mode for task in tools_task.made] == ["fetch"]
-
-
-def test_a_check_that_could_not_be_made_says_so_and_is_over(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
-    from turboadb import toolsdl
-
-    def check_updates():
-        raise OSError("the tools folder can't be read")
-
-    monkeypatch.setattr(toolsdl, "check_updates", check_updates)
-    window.upgrade_tools_gui()
-    _deliver(qapp, window._upd_chk)
-    _deliver(qapp, window._tools_chk)
-    assert window.logged[-1].startswith("[WARNING] Could not check adb / scrcpy for updates: ")
-    assert "the tools folder can't be read" in window.logged[-1]
-    _free_deleted(qapp)
-    assert window.findChildren(QProgressDialog) == [] and tools_task.made == []
-    window._run_tools("fetch", "Downloading…", force=True)  # a download may start again
-    assert [task.mode for task in tools_task.made] == ["fetch"]
-
-
-def test_a_check_where_no_tool_can_be_downloaded_offers_no_download(
-        qapp, window, monkeypatch, tools_task, blocked_copy):
-    """Where Google builds no adb and scrcpy has no download either (ARM
-    Linux), nothing is downloaded any more.  The check still ended on "match
-    latest upstream versions", offered to download both again, paused the
-    device tabs for that and then said to check the network."""
-    from turboadb import toolsdl
-
-    def tool(latest, system):
-        return {"installed": None, "latest": latest, "upgrade": True, "path": None,
-                "system": system, "supported": False}
-
-    monkeypatch.setattr(toolsdl, "adb_download_supported", lambda: False)
-    monkeypatch.setattr(toolsdl, "scrcpy_download_supported", lambda: False)
-    monkeypatch.setattr(toolsdl, "check_updates",
-                        lambda: {"adb": tool("36.0.0", "34.0.5"), "scrcpy": tool("3.3", None)})
-    asked = []
-    monkeypatch.setattr(mw.QMessageBox, "question", staticmethod(
-        lambda *args, **_kw: asked.append(args[2]) or mw.QMessageBox.Yes))
-    local = _ServerTab()
-    monkeypatch.setattr(window, "_device_tabs", lambda: [local])
-    window.upgrade_tools_gui()
-    _deliver(qapp, window._upd_chk)
-    _deliver(qapp, window._tools_chk)
-    assert asked == [] and tools_task.made == [] and local.events == []
-    assert not any("match latest" in line for line in window.logged)
-    assert window.logged[-1].startswith("[INFO] ") and "package manager" in window.logged[-1]
-    # what is in use is the system's own: said, not "installed None"
-    shown = window.log_panel.view.toPlainText()
-    assert "installed None" not in shown and "34.0.5" in shown
-    _free_deleted(qapp)
-    assert window.findChildren(QProgressDialog) == []
 
 
 def test_tabs_resume_at_once_when_the_tools_update_left_the_server_running(

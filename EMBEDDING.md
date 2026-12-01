@@ -21,6 +21,7 @@ HTTP on `127.0.0.1`, protected by a token.
 - [Win32, C++ and Delphi](#win32-c-and-delphi)
 - [Electron](#electron)
 - [The control API](#the-control-api)
+- [Device audio and the tools](#device-audio-and-the-tools-for-a-program-that-holds-turboadb)
 - [Rules for a smooth embed](#rules-for-a-smooth-embed)
 - [What has been tested](#what-has-been-tested)
 
@@ -32,7 +33,7 @@ HTTP on `127.0.0.1`, protected by a token.
    variable `TURBOADB_API_TOKEN` (so the token never appears on a command line):
 
    ```text
-   TurboADB-6.5.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
+   TurboADB-6.6.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
    ```
 
    With TurboADB installed in a Python (`pip install "turboadb[gui]"`), start
@@ -50,7 +51,7 @@ HTTP on `127.0.0.1`, protected by a token.
 
    ```json
    {"api": "http://127.0.0.1:52817/v1", "port": 52817, "token": "…", "pid": 18320,
-    "version": "6.5.0", "api_version": 1, "window": 3540230, "embedded": true}
+    "version": "6.6.0", "api_version": 1, "window": 3540230, "embedded": true}
    ```
 
    If it cannot start, the file says why instead: `{"error": "there is no window 5 to go into", "pid": 18320}`.
@@ -108,7 +109,7 @@ TurboADB's minimum jumps for a moment as it starts.
 
 TurboADB itself runs on PyQt5. In a PySide6 or PyQt6 program whose Python has no
 PyQt5, point the widget at the standalone app:
-`TurboADBWidget(exe=r"C:\Tools\TurboADB-6.5.0-win64.exe")`.
+`TurboADBWidget(exe=r"C:\Tools\TurboADB-6.6.0-win64.exe")`.
 
 [`examples/embed_in_qt.py`](examples/embed_in_qt.py) is a complete program with its
 own toolbar above an embedded TurboADB: `python examples/embed_in_qt.py`, or add
@@ -170,7 +171,7 @@ Shown += async (_, _) =>
 {
     var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     var handshake = Path.Combine(Path.GetTempPath(), $"tadb-{Guid.NewGuid()}.json");
-    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-6.5.0-win64.exe",
+    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-6.6.0-win64.exe",
         $"--embed-into {area.Handle} --api-port 0 --handshake-file \"{handshake}\" --hide menubar")
         { UseShellExecute = false };
     start.Environment["TURBOADB_API_TOKEN"] = token;
@@ -222,7 +223,7 @@ Create a child window as the area, and start TurboADB with its handle:
 HWND area = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE,
                             0, 40, width, height - 40, hMainWnd, nullptr, hInst, nullptr);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", token.c_str());
-std::wstring cmd = L"\"C:\\Tools\\TurboADB-6.5.0-win64.exe\" --embed-into "
+std::wstring cmd = L"\"C:\\Tools\\TurboADB-6.6.0-win64.exe\" --embed-into "
     + std::to_wstring((UINT_PTR)area) + L" --api-port 0 --handshake-file \"" + handshake + L"\"";
 CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", nullptr);
@@ -358,6 +359,43 @@ POST /v1/device
 | `min_size` | `min_width`, `min_height`, `min_width_px`, `min_height_px`, `pixel_ratio`: the window's minimum size changed (another page, a device connected) |
 | `log` | `text`: a line of TurboADB's log |
 | `closing` | TurboADB is closing |
+
+## Device audio and the tools, for a program that holds TurboADB
+
+A program that holds TurboADB (embedded, or its package bundled in the program)
+uses the same adb and scrcpy as TurboADB's window, and the same updates:
+
+- **adb and scrcpy keep to their newest releases** once a day, from the
+  embedded window too, into `%USERPROFILE%\.turboadb\tools` (TurboADB's own
+  folder inside a frozen program may be read-only), without stopping the adb
+  server. `turboadb tools status --json` (or `turboadb.tools_report()`) says
+  which copies run and their releases (`tools`: `name`, `path`, `source`,
+  `version`, `latest`, `state`, `error`, `copies`); `turboadb update [adb|scrcpy]
+  --json` updates them now, with progress and result events. The embedded
+  window has the same "adb & scrcpy" window (Tools ▾).
+- **The device's playback audio** (the head units' `--audio-source=playback
+  --audio-dup --require-audio --audio-buffer=50`), with no window and no video:
+  `turboadb audio -s SERIAL --pcm-out - --json` writes the raw samples (s16le,
+  48 kHz stereo) to stdout and one event a line to stderr (`starting`,
+  `started`, `receiving`, `level`, `log`, `warning`, `failed`, `ended`), and
+  ends cleanly when its stdin is closed; `--out FILE.wav` saves a WAV as well,
+  `--pcm-port 0` serves the samples on a local port. Read stderr too (on a
+  thread): its events never stall the samples, but an unread pipe drops them.
+  In Python:
+
+  ```python
+  from turboadb.audio import AudioCapture, AudioCaptureError
+
+  capture = AudioCapture("R58M12345", out="drive.wav", on_event=print, on_pcm=feed_waveform)
+  try:
+      capture.start()          # returns once scrcpy really captures
+  except AudioCaptureError as exc:
+      report(exc.kind, str(exc), exc.output)   # scrcpy's own words
+  ...
+  ended = capture.stop()       # the WAV is finished; ended["seconds"], ended["bytes"]
+  ```
+
+  See [`turboadb audio`](CLI.md#turboadb-audio) for every option, event and exit code.
 
 ## Rules for a smooth embed
 

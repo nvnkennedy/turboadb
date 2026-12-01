@@ -16,6 +16,11 @@ TurboADB command-line interface (fully argument-driven).
     turboadb forward     [-s SERIAL] tcp:9222 localabstract:chrome_devtools_remote
     turboadb reverse     [-s SERIAL] tcp:8000 tcp:8000
     turboadb scrcpy      [-s SERIAL] --max-size 1280 --bit-rate 8M
+    turboadb scrcpy      [-s SERIAL] --automotive-audio
+    turboadb audio       [-s SERIAL] --out drive.wav --json
+    turboadb update      [adb|scrcpy|all]
+    turboadb version     [adb|scrcpy|turboadb]
+    turboadb tools status
     turboadb connect     192.168.1.50:5555
     turboadb devices     --adb-host 192.168.1.20    # devices on ANOTHER PC's adb server
     turboadb tcpip       [-s SERIAL] 5555
@@ -30,8 +35,9 @@ Network targets: pass ``-s host:port`` (or use ``connect`` first). USB: omit
 the words of ``shell``, ``adb``, ``text``, ``search`` and ``send-sms``, which
 take everything after their first word as it is.
 
-The setup commands (``doctor``, ``fetch-tools``, ``upgrade-tools``,
-``self-update``, ``shortcut``, ``gui`` and ``deploy-serve``) drive no device, so
+The setup commands (``doctor``, ``fetch-tools``, ``upgrade-tools``, ``update``,
+``version``, ``tools``, ``self-update``, ``shortcut``, ``gui`` and
+``deploy-serve``) drive no device, so
 of the shared flags they take only ``--json`` (also before or after the name).
 """
 
@@ -806,6 +812,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_upg = setup_cmd("upgrade-tools", "check for newer adb/scrcpy and update only if newer")
     p_upg.add_argument("--check", action="store_true", help="only report versions; don't download")
 
+    p_update = setup_cmd(
+        "update",
+        "bring TurboADB's own adb and/or scrcpy to the newest release (Google / GitHub), "
+        "without stopping the adb server",
+    )
+    p_update.add_argument("tool", nargs="?", choices=["adb", "scrcpy", "all"], default="all",
+                          help="which tool (default: all)")
+    p_update.add_argument("--check", action="store_true",
+                          help="only say whether a newer release exists; download nothing")
+    p_update.add_argument("--force", action="store_true",
+                          help="download and install it again even when it is the newest")
+
+    p_version = setup_cmd(
+        "version", "the release of TurboADB, and of the adb and scrcpy it runs (and where they are)"
+    )
+    p_version.add_argument("tool", nargs="?", choices=["adb", "scrcpy", "turboadb", "all"],
+                           default="all", help="which one (default: all)")
+
+    p_tools = setup_cmd("tools", "adb and scrcpy: which copies TurboADB runs, their releases, updates")
+    tools_sub = p_tools.add_subparsers(dest="tools_cmd", required=True)
+    p_tstatus = tools_sub.add_parser(
+        "status", help="the adb and scrcpy TurboADB runs, their releases, the newest ones, "
+                       "every other copy found, the adb server and the automatic update")
+    p_tstatus.add_argument("--check", action="store_true",
+                           help="ask Google and GitHub for the newest releases now")
+    p_tstatus.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                           help="emit machine-readable JSON")
+
     p_self = setup_cmd(
         "self-update", "upgrade TurboADB itself (pip) + adb/scrcpy to the latest"
     )
@@ -1089,6 +1123,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_scr.add_argument(
         "--audio-dup", action="store_true", help="keep sound playing on device (playback source only)"
     )
+    p_scr.add_argument(
+        "--require-audio", action="store_true",
+        help="fail instead of mirroring without audio when the device gives none",
+    )
+    p_scr.add_argument(
+        "--automotive-audio", action="store_true",
+        help="the head units' playback audio: --audio-source=playback --audio-dup "
+        "--require-audio --audio-buffer=50 (also with --compat)",
+    )
+    p_scr.add_argument(
+        "--start-timeout", type=float, default=30.0, metavar="SECONDS",
+        help="how long scrcpy may take to reach the device (default 30)",
+    )
+    p_scr.add_argument(
+        "--no-auto-update", action="store_true",
+        help="skip the once-a-day adb / scrcpy update check before starting",
+    )
     p_scr.add_argument("--record", default=None, help="record mirror to FILE")
     p_scr.add_argument("--record-format", choices=["mp4", "mkv"], default=None)
     p_scr.add_argument(
@@ -1123,6 +1174,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_scr.add_argument(
         "--wait", action="store_true", help="block until the scrcpy window is closed"
     )
+
+    p_audio = device_cmd(
+        "audio",
+        "record the device's playback audio with scrcpy, no window (the head units' "
+        "--audio-source=playback --audio-dup --require-audio --audio-buffer=50)",
+    )
+    p_audio.add_argument("--out", default=None, metavar="FILE",
+                         help="where to save it (default: audio-<serial>-<time>.<format>, "
+                              "none with --pcm-out)")
+    p_audio.add_argument("--pcm-out", default=None, metavar="TARGET",
+                         help="write the raw samples (s16le, no header) as they arrive: - for "
+                              "stdout (then every message and --json event goes to stderr), or a file")
+    p_audio.add_argument("--rate", type=int, default=48000, metavar="HZ",
+                         help="deliver the samples at this rate (default 48000, scrcpy's own)")
+    p_audio.add_argument("--channels", type=int, choices=[1, 2], default=2,
+                         help="2 (default, scrcpy's own) or 1 (mixed down)")
+    p_audio.add_argument("--format", choices=["wav", "opus"], default="wav",
+                         help="wav (default: raw 48 kHz 16-bit stereo, live levels/samples) "
+                              "or opus (scrcpy's own codec, small)")
+    p_audio.add_argument("--duration", type=float, default=None, metavar="SECONDS",
+                         help="stop by itself after this many seconds")
+    p_audio.add_argument("--play", action="store_true", help="also play it on this PC")
+    p_audio.add_argument("--levels", type=int, default=100, metavar="MS",
+                         help="with --json: a level event every MS milliseconds of audio "
+                              "(default 100; 0: none)")
+    p_audio.add_argument("--pcm-port", type=int, default=None, metavar="PORT",
+                         help="also serve the raw samples on 127.0.0.1:PORT (0: a free port, "
+                              "named in the started event)")
+    p_audio.add_argument("--start-timeout", type=float, default=30.0, metavar="SECONDS",
+                         help="how long scrcpy may take to start capturing (default 30)")
+    p_audio.add_argument("--no-auto-update", action="store_true",
+                         help="skip the once-a-day adb / scrcpy update check before starting")
     on_off("screen", "turn the device screen on|off")
 
     # --- keys and input ---
@@ -1359,7 +1442,12 @@ _NO_DEVICE_COMMANDS = (
     "gui",
     "deploy-serve",
     "targets",
+    "update",
+    "version",
+    "tools",
 )
+# The commands that start scrcpy: they need it, and look for a newer one first.
+_SCRCPY_COMMANDS = ("scrcpy", "audio")
 
 # Commands whose trailing words are text for the device, and what the words are.
 _TEXT_WORDS = {"text": ("words", "text"), "search": ("query", "query"), "send-sms": ("body", "message")}
@@ -1380,6 +1468,27 @@ def _usage_error(args, argv) -> str | None:
         and args.port != args.adb_port
     ):
         return f"serve --port {args.port} and --adb-port {args.adb_port} name different ports: give one"
+    if cmd == "scrcpy" and args.automotive_audio:
+        if args.no_audio:
+            return "--automotive-audio and --no-audio contradict each other: give one"
+        if args.audio_source not in (None, "playback"):
+            return (f"--automotive-audio is the playback source, not --audio-source="
+                    f"{args.audio_source}: give one")
+    if cmd == "audio":
+        if args.format != "wav" and args.pcm_port is not None:
+            return "--pcm-port serves raw samples, which only --format wav has"
+        if args.format != "wav" and args.pcm_out is not None:
+            return "--pcm-out writes raw samples, which only --format wav has"
+        if args.format != "wav" and (args.rate != 48000 or args.channels != 2):
+            return "--rate and --channels apply to --format wav only"
+        if not 4000 <= args.rate <= 192000:
+            return "--rate must be from 4000 to 192000 Hz"
+        if args.duration is not None and args.duration <= 0:
+            return "--duration must be a number of seconds above 0"
+        if args.levels < 0:
+            return "--levels must be 0 (none) or a number of milliseconds"
+        if args.pcm_port is not None and not 0 <= args.pcm_port <= 65535:
+            return "--pcm-port must be 0 (a free port) or a port number"
     if cmd in _TEXT_WORDS and "--" not in argv:
         # Everything after the first word is taken as it is, options too: `text
         # hello --display 2` typed "hello --display 2" on display 0, and a
@@ -1411,7 +1520,7 @@ def _missing_explicit_tool(args) -> str | None:
     if args.cmd in _NO_DEVICE_COMMANDS:
         return None
     checks = [("adb", "--adb-path", getattr(args, "adb_path", None), "TURBOADB_ADB")]
-    if args.cmd == "scrcpy":
+    if args.cmd in _SCRCPY_COMMANDS:
         checks.append(("scrcpy", "--scrcpy-path", getattr(args, "scrcpy_path", None),
                        "TURBOADB_SCRCPY"))
     for name, option, given, env_var in checks:
@@ -1997,6 +2106,490 @@ def _install_report() -> dict:
     return update.running_copy()
 
 
+# --------------------------------------------------------------------------- #
+# adb and scrcpy: update, version, tools status
+# --------------------------------------------------------------------------- #
+def _when(epoch) -> str:
+    """An epoch time as the local ``YYYY-MM-DD HH:MM``, or "never"."""
+    import time as _time
+
+    if not isinstance(epoch, (int, float)) or epoch <= 0:
+        return "never"
+    return _time.strftime("%Y-%m-%d %H:%M", _time.localtime(epoch))
+
+
+def _auto_update_tools() -> None:
+    """The once-a-day update before a command that starts scrcpy (see
+    ``toolsdl.auto_update``): what it did goes to stderr.  Never fails the
+    command."""
+    try:
+        from . import toolsdl
+
+        res = toolsdl.auto_update(
+            notify=lambda m: print(m, file=sys.stderr),
+            on_progress=None if _JSON["on"] else _progress_printer(),
+        )
+    except Exception:
+        return
+    for result in (res.get("results") or {}).values():
+        level, text = toolsdl.describe_update(result)
+        if level:
+            print(f"[{level}] {text}", file=sys.stderr)
+
+
+def _update_line(r: dict) -> tuple:
+    """``(text, to_stderr)`` for one update_tool / check_tool answer."""
+    tool, state = r["tool"], r.get("state")
+    before = r.get("before") or "(none)"
+    if state == "updated":
+        text = (f"{tool:7} {before} -> {r.get('after') or '?'}   now {r.get('path')} "
+                "(the adb server keeps running)" if tool == "adb" else
+                f"{tool:7} {before} -> {r.get('after') or '?'}   now {r.get('path')}")
+        return text, False
+    if state == "up-to-date":
+        return f"{tool:7} {before}   up to date (newest {r.get('latest')})", False
+    if state == "update-available":
+        return f"{tool:7} {before}   {r.get('latest')} is available: turboadb update {tool}", False
+    if state == "missing":
+        return f"{tool:7} not installed; newest {r.get('latest') or '?'}: turboadb update {tool}", False
+    if state == "not-downloadable":
+        return f"{tool:7} {before}   {r.get('error')}", False
+    return f"{tool:7} {before}   not updated: {r.get('error')}", True
+
+
+def _update(args) -> int:
+    """``turboadb update [adb|scrcpy|all] [--check] [--force]``."""
+    from . import toolsdl
+
+    from .tools import locate
+
+    names = ["adb", "scrcpy"] if args.tool == "all" else [args.tool]
+    results = {}
+
+    def event(kind, **fields):  # --json: one event a line, as it happens
+        print(json.dumps(dict(event=kind, **fields), default=str), flush=True)
+
+    def json_progress(tool):
+        seen = {"percent": None, "install": False}
+
+        def on_progress(percent):
+            percent = int(percent)
+            if percent == seen["percent"] or (percent % 5 and percent < 100):
+                return
+            seen["percent"] = percent
+            event("progress", tool=tool, stage="download", percent=percent)
+            if percent >= 100 and not seen["install"]:
+                seen["install"] = True
+                event("progress", tool=tool, stage="install", percent=None)
+
+        return on_progress
+
+    for tool in names:
+        if _JSON["on"]:
+            event("checking", tool=tool)
+        if args.check:
+            result = toolsdl.check_tool(tool)
+        else:
+            result = toolsdl.update_tool(
+                tool, force=args.force,
+                on_progress=json_progress(tool) if _JSON["on"] else _progress(args),
+                notify=None if _JSON["on"] else (lambda m: print(m, file=sys.stderr)))
+        result["source"] = locate(tool).get("source")
+        results[tool] = result
+        if _JSON["on"]:
+            event("result", **{k: v for k, v in result.items() if k != "tool"}, tool=tool)
+    toolsdl.record_update_results(results, full=len(names) == 2 and not args.check)
+    failed = [t for t, r in results.items() if r.get("state") in ("failed", "unknown", "busy")]
+    if _JSON["on"]:
+        event("done", ok=not failed)
+        return 1 if failed else 0
+    for tool, r in results.items():
+        text, to_err = _update_line(r)
+        print(text, file=sys.stderr if to_err else sys.stdout)
+        if r.get("pinned") and r.get("state") != "not-downloadable":
+            print(f"        note: {r['pinned']} is used instead (set on purpose: "
+                  f"TURBOADB_{tool.upper()} or Settings > Tools)")
+    return 1 if failed else 0
+
+
+def _version(args) -> int:
+    """``turboadb version [adb|scrcpy|turboadb|all]``."""
+    from . import __version__, tools
+
+    rows = {}
+    if args.tool in ("turboadb", "all"):
+        rows["turboadb"] = {"version": __version__, "path": _here(), "source": None,
+                            "error": None}
+    for tool in ("adb", "scrcpy"):
+        if args.tool in (tool, "all"):
+            where = tools.locate(tool)
+            rows[tool] = {
+                "version": tools.tool_version(tool, where["path"]) if where["path"] else None,
+                "path": where["path"], "source": where["source"], "error": where["error"],
+            }
+    missing = [name for name, row in rows.items() if not row["path"]]
+    if _JSON["on"]:
+        doc = rows[args.tool] if args.tool != "all" else rows
+        print(json.dumps(doc, default=str, indent=2))
+        return 3 if missing else 0
+    for name, row in rows.items():
+        if not row["path"]:
+            print(f"{name:8} not found{': ' + row['error'] if row['error'] else ''} "
+                  f"(turboadb update {name})", file=sys.stderr)
+            continue
+        source = f"   ({tools.SOURCE_TEXT.get(row['source'], row['source'])})" if row["source"] else ""
+        print(f"{name:8} {row['version'] or '(release unknown)':9} {row['path']}{source}")
+    return 3 if missing else 0
+
+
+def _tools_status_text(report: dict) -> str:
+    """``turboadb tools status`` for a person (see toolsdl.tools_report)."""
+    lines = []
+    own = report["turboadb"]
+    lines.append(f"TurboADB {own['version']} - adb and scrcpy (tools folder {report['tools_folder']})")
+    auto = report["auto_update"]
+    if auto["enabled"] and not auto["last_check"]:
+        lines.append(f"Automatic updates: on (every {auto['interval_hours']} h) - not run yet; "
+                     "the next GUI start or scrcpy / audio command runs it")
+    elif auto["enabled"]:
+        lines.append(f"Automatic updates: on (every {auto['interval_hours']} h) - last check "
+                     f"{_when(auto['last_check'])}, next after {_when(auto['next_check'])}")
+    else:
+        lines.append(f"Automatic updates: off ({auto['why_off']})")
+    state_text = {"up-to-date": "up to date", "update-available": "UPDATE AVAILABLE",
+                  "unknown": "not checked yet (turboadb tools status --check)",
+                  "not-found": "NOT FOUND (turboadb update)",
+                  "older-in-use": "AN OLDER COPY RUNS (its path is set on purpose)",
+                  "not-downloadable": "TurboADB downloads none for this machine"}
+    for tool in ("adb", "scrcpy"):
+        r = report[tool]
+        lines.append("")
+        if r["path"]:
+            lines.append(f"{tool:7} {r['version'] or '(release unknown)':8} {r['path']}")
+            lines.append(f"{'':7} from    {r['source_text']}")
+        else:
+            lines.append(f"{tool:7} not found{': ' + r['error'] if r['error'] else ''}")
+        latest = r["latest"] or "?"
+        lines.append(f"{'':7} latest  {latest} - {state_text.get(r['state'], r['state'])}")
+        if r["state"] == "older-in-use" and r.get("newest_other"):
+            lines.append(f"{'':7}         {r['newest_other']} is on this PC (below): clear the path "
+                         "in Settings > Tools / TURBOADB_" + tool.upper() + " to use it")
+        if not r["downloadable"]:
+            lines.append(f"{'':7}         TurboADB downloads no {tool} for this machine")
+        if r["note"]:
+            lines.append(f"{'':7} note    {r['note']}")
+        if tool == "adb":
+            server = report["adb_server"]
+            if not server["running"]:
+                lines.append(f"{'':7} server  not running on port {server['port']}")
+            else:
+                what = f"adb {server['version']}" if server["version"] else f"protocol {server['protocol']}"
+                where = f" ({server['executable']})" if server["executable"] else ""
+                tail = "" if server["same_as_adb"] or not server["executable"] else (
+                    ": another copy; it runs the adb above from its next start")
+                lines.append(f"{'':7} server  port {server['port']} runs {what}{where}{tail}")
+        for index, other in enumerate(r["others"]):
+            relation = {"older": "older, not used", "same": "same release, not used",
+                        "newer": "NEWER, not used", "unknown": "not used"}[other["relation"]]
+            head = "others " if index == 0 else ""
+            lines.append(f"{'':7} {head:7} {other['version'] or '?':8} {other['path']}   "
+                         f"({other['source_text']}) {relation}")
+    return "\n".join(lines)
+
+
+def _tools_status(args) -> int:
+    """``turboadb tools status [--check]``."""
+    from . import toolsdl
+
+    report = toolsdl.tools_report(check=args.check)
+    if _JSON["on"]:
+        print(json.dumps(report, default=str, indent=2))
+    else:
+        print(_tools_status_text(report))
+    return 0 if report["adb"]["path"] and report["scrcpy"]["path"] else 3
+
+
+# --------------------------------------------------------------------------- #
+# scrcpy and audio: started for real, or scrcpy's own error
+# --------------------------------------------------------------------------- #
+def _exit_code_for(state: str, kind: str) -> int:
+    """124 for a start that ran out of time, 4 for a device that gives no
+    audio (or whose audio capture failed), else 1."""
+    from .scrcpy import AUDIO_FAILURES
+
+    if state == "timeout":
+        return 124
+    return 4 if kind in AUDIO_FAILURES else 1
+
+
+def _scrcpy(args, dev, opts) -> int:
+    """``turboadb scrcpy``: start it, report it started only once it really
+    has (else scrcpy's own error and a failing exit code), and with --wait
+    follow it to its end."""
+    import time as _time
+
+    from .scrcpy import new_session_log
+
+    human = not _JSON["on"]
+    sess = dev.mirror(opts, compat=bool(args.compat), log_path=args.log or new_session_log())
+    info = {"scrcpy": {"path": sess.scrcpy_path, "version": sess.scrcpy_version},
+            "adb": {"path": sess.adb_path, "version": sess.adb_version},
+            "command": list(sess.command)}
+
+    def relay(line):
+        print(line, file=sys.stderr)
+
+    if human:
+        print(f"scrcpy {sess.scrcpy_version or '(release unknown)'} ({sess.scrcpy_path}), "
+              f"adb {sess.adb_version or '(release unknown)'} ({sess.adb_path})", file=sys.stderr)
+        print("running: " + subprocess.list2cmdline(sess.command), file=sys.stderr)
+    try:
+        outcome = sess.wait_started(args.start_timeout, 1.5, on_line=relay if human else None)
+    except KeyboardInterrupt:
+        sess.stop(timeout=3.0)
+        return 130
+    if not outcome["ok"]:
+        if sess.running:
+            sess.stop(timeout=3.0)
+        if human:
+            code = outcome.get("exit_code")
+            said = f" (exit code {code})" if code is not None else ""
+            print(f"ERROR: scrcpy did not start{said}: {outcome.get('error')}", file=sys.stderr)
+        else:
+            doc = {"ok": False, "event": "failed"}
+            doc.update({k: outcome.get(k) for k in ("state", "kind", "error", "exit_code",
+                                                     "device", "output")})
+            doc.update(info)
+            print(json.dumps(doc, default=str), flush=True)
+        return _exit_code_for(outcome["state"], outcome.get("kind") or "")
+    device = outcome.get("device")
+    if human:
+        print(f"scrcpy started (pid {sess.pid}){' on ' + device if device else ''}. "
+              "Close its window to end.")
+    else:
+        doc = {"ok": True, "event": "started", "result": {"pid": sess.pid}, "pid": sess.pid,
+               "device": device}
+        doc.update(info)
+        print(json.dumps(doc, default=str), flush=True)
+    if not args.wait:
+        return 0
+    try:
+        while sess.running:
+            for line in sess.new_lines():
+                if human:
+                    relay(line)
+            _time.sleep(0.1)
+    except KeyboardInterrupt:
+        sess.stop(timeout=5.0)
+    code = sess.wait()
+    ended = sess.outcome(code)
+    if human:
+        for line in sess.new_lines():
+            relay(line)
+        if code:
+            print(f"scrcpy ended with exit code {code}: {ended['error']}", file=sys.stderr)
+    else:
+        print(json.dumps({"ok": not code, "event": "ended", "exit_code": code,
+                          "error": ended["error"] if code else None,
+                          "kind": (ended["kind"] or None) if code else None}, default=str),
+              flush=True)
+    return code or 0
+
+
+def _stdin_is_pipe() -> bool:
+    """Whether stdin is a pipe (another program started this one with one)."""
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(fd)
+            return ctypes.windll.kernel32.GetFileType(handle) == 3  # FILE_TYPE_PIPE
+        except Exception:
+            return False
+    import stat
+
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError:
+        return False
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+def _stop_requests():
+    """An Event set when this command is asked to stop: a line ``stop`` (or
+    ``q``) on stdin, the end of stdin when it is a pipe (the program that
+    started this one closed it, or ended), Ctrl+Break (Windows) or SIGTERM."""
+    import signal
+    import threading
+
+    event = threading.Event()
+    for name in ("SIGBREAK", "SIGTERM"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            try:
+                signal.signal(number, lambda *_a: event.set())
+            except (ValueError, OSError):
+                pass  # not the main thread
+    stream = sys.stdin
+    pipe = _stdin_is_pipe()
+    try:
+        interactive = bool(stream) and stream.isatty()
+    except (AttributeError, ValueError):
+        interactive = False
+    if not (pipe or interactive):
+        return event
+
+    def read():
+        try:
+            for line in stream:
+                if line.strip().lower() in ("stop", "q", "quit", "exit"):
+                    event.set()
+                    return
+        except (OSError, ValueError):
+            return
+        if pipe:
+            event.set()
+
+    threading.Thread(target=read, name="turboadb-stop-on-stdin", daemon=True).start()
+    return event
+
+
+# How many events `turboadb audio` holds for a reader that falls behind
+# before it drops level and log events (see _audio).
+_AUDIO_EVENT_BACKLOG = 2000
+
+
+def _audio(args, dev) -> int:
+    """``turboadb audio``: the device's playback audio, recorded by scrcpy
+    with no window (see turboadb.audio)."""
+    import threading
+
+    from .audio import AudioCaptureError
+
+    json_on = _JSON["on"]
+    lock = threading.Lock()
+    # With the samples on stdout, stdout carries nothing else: every message
+    # and event goes to stderr.
+    to_stdout = args.pcm_out == "-"
+    say = sys.stderr if to_stdout else sys.stdout
+    pcm_out = None
+    if to_stdout:
+        pcm_out = sys.stdout.buffer
+    elif args.pcm_out:
+        pcm_out = args.pcm_out
+
+    # Events are written by a thread of their own: a reader that does not keep
+    # up with stderr (or stdout) must never stall the samples.  When it falls
+    # far behind, level and log events are dropped, never the others.
+    import queue
+
+    pending = queue.Queue(maxsize=_AUDIO_EVENT_BACKLOG)
+
+    def writer():
+        while True:
+            ev = pending.get()
+            if ev is None:
+                return
+            try:
+                show(ev)
+            except (OSError, ValueError):
+                pass
+
+    def emit(ev):
+        try:
+            pending.put_nowait(ev)
+        except queue.Full:
+            if ev["event"] not in ("level", "log"):
+                pending.put(ev)  # (the writer is draining it)
+
+    def show(ev):
+        if json_on:
+            with lock:
+                print(json.dumps(ev, default=str), file=say, flush=True)
+            return
+        kind = ev["event"]
+        if kind == "starting":
+            print(f"scrcpy {ev['scrcpy']['version'] or '(release unknown)'} ({ev['scrcpy']['path']}), "
+                  f"adb {ev['adb']['version'] or '(release unknown)'} ({ev['adb']['path']})",
+                  file=sys.stderr)
+            print("running: " + subprocess.list2cmdline(ev["command"]), file=sys.stderr)
+        elif kind == "log":
+            print(ev["line"], file=sys.stderr)
+        elif kind == "started":
+            where = [ev["out"]] if ev.get("out") else []
+            if to_stdout:
+                where.append("stdout")
+            elif args.pcm_out:
+                where.append(args.pcm_out)
+            if ev.get("pcm_port"):
+                where.append(f"127.0.0.1:{ev['pcm_port']}")
+            sample = (f", {ev['rate']} Hz {ev['channels']} ch {ev['sample_format']}"
+                      if ev.get("rate") else "")
+            print(f"Capturing the playback audio of {ev.get('device') or 'the device'} to "
+                  f"{', '.join(where)} ({ev['format']}{sample}). Ctrl+C or a line 'stop' ends it.",
+                  file=say, flush=True)
+        elif kind == "warning":
+            print(f"WARNING: {ev['message']}", file=sys.stderr)
+        elif kind == "failed":
+            code = ev.get("exit_code")
+            said = f" (exit code {code})" if code is not None else ""
+            print(f"ERROR: scrcpy could not capture the audio{said}: {ev['error']}",
+                  file=sys.stderr)
+        elif kind == "ended":
+            if ev["ok"]:
+                saved = f"Saved {ev['out']}" if ev.get("out") else "Ended"
+                print(f"{saved} ({ev['seconds']:g} s of audio)", file=say, flush=True)
+            else:
+                print(f"ERROR: the capture ended (exit code {ev['exit_code']}): {ev['error']}",
+                      file=sys.stderr)
+
+    capture = dev.capture_audio(
+        args.out, start=False, format=args.format, play=args.play, duration=args.duration,
+        on_event=emit, level_interval=(args.levels / 1000.0) if json_on else 0.0,
+        pcm_port=args.pcm_port, pcm_out=pcm_out, rate=args.rate, channels=args.channels,
+    )
+    printer = threading.Thread(target=writer, name="turboadb-audio-events", daemon=True)
+    printer.start()
+
+    def finished(code):
+        try:  # everything said before it, then the writer ends
+            pending.put(None, timeout=10.0)
+        except queue.Full:
+            pass  # nobody reads what it writes: it goes with the process
+        printer.join(10.0)
+        return code
+
+    stop = _stop_requests()
+    try:
+        capture.start(timeout=args.start_timeout)
+    except AudioCaptureError as exc:
+        return finished(_exit_code_for("timeout" if exc.kind == "timeout" else "failed", exc.kind))
+    except KeyboardInterrupt:
+        capture.stop()
+        return finished(130)
+    except BaseException:
+        finished(None)
+        raise
+    try:
+        while capture.wait(0.2) is None:
+            if stop.is_set():
+                capture.stop()
+                break
+    except KeyboardInterrupt:
+        capture.stop()
+    result = capture.result or capture.wait(15.0)
+    if not result:
+        return finished(1)
+    if result["ok"]:
+        return finished(0)
+    return finished(_exit_code_for("failed", result.get("kind") or ""))
+
+
 def main(argv=None) -> int:
     _make_output_crashproof()
     parser = build_parser()
@@ -2039,7 +2632,7 @@ def main(argv=None) -> int:
     # fail loudly there than to serve devices with a stranger's adb.
     if cmd not in _NO_DEVICE_COMMANDS + ("serve",):
         try:
-            need_scrcpy = cmd == "scrcpy" and not scrcpy_available(
+            need_scrcpy = cmd in _SCRCPY_COMMANDS and not scrcpy_available(
                 getattr(args, "scrcpy_path", None)
             )
             if need_scrcpy or not adb_available(getattr(args, "adb_path", None)):
@@ -2052,8 +2645,19 @@ def main(argv=None) -> int:
                 )
         except Exception:
             pass
+    # Once a day (and only then) the commands that start scrcpy first bring
+    # adb and scrcpy to their newest releases: never stopping the adb server.
+    if cmd in _SCRCPY_COMMANDS and not getattr(args, "no_auto_update", False):
+        _auto_update_tools()
 
     try:
+        if cmd == "update":
+            return _update(args)
+        if cmd == "version":
+            return _version(args)
+        if cmd == "tools":
+            return _tools_status(args)
+
         if cmd == "doctor":
             from . import tools
 
@@ -2478,6 +3082,8 @@ def main(argv=None) -> int:
 
         # everything below operates on a device handler
         dev = _handler(args)
+        if cmd == "audio":
+            return _audio(args, dev)
         if cmd == "scrcpy":
             # scrcpy doesn't need our connect() handshake, but a network target
             # must be known to the adb server before scrcpy can find it
@@ -2503,6 +3109,7 @@ def main(argv=None) -> int:
                 audio_buffer=args.audio_buffer,
                 audio_output_buffer=args.audio_output_buffer,
                 audio_dup=args.audio_dup,
+                require_audio=args.require_audio,
                 record=args.record,
                 record_format=args.record_format,
                 no_playback=args.no_playback,
@@ -2518,19 +3125,9 @@ def main(argv=None) -> int:
                 camera_facing=args.camera_facing,
                 camera_size=args.camera_size,
             )
-            extra = {}
-            if args.compat:
-                extra["compat"] = True
-            if args.log:
-                extra["log_path"] = args.log
-            sess = dev.mirror(opts, **extra)
-            if _JSON["on"]:
-                _result({"pid": sess.pid})
-            else:
-                print(f"scrcpy launched (pid {sess.pid}). Close its window to end.")
-            if args.wait:
-                return sess.wait() or 0
-            return 0
+            if args.automotive_audio:
+                opts.use_automotive_audio()
+            return _scrcpy(args, dev, opts)
 
         # these work while the device is offline, unauthorized or rebooting
         if cmd == "state":

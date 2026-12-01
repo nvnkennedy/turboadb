@@ -308,3 +308,75 @@ def close_jobs(jobs, names=("done", "fail")) -> None:
         disconnect_signals(job, names)
         park_thread(job)
     del jobs[:]
+
+
+# ---- two-line list rows (the sidebar's devices and saved targets) ----------
+# The second, smaller and dimmer line of a list row (a device's serial and
+# state, a saved target's address): item.setData(SECOND_LINE, "...").
+SECOND_LINE = 0x0100 + 1  # Qt.UserRole + 1
+
+
+def make_two_line_delegate(parent):
+    """A delegate that draws a row's text, and under it its :data:`SECOND_LINE`
+    in a smaller, dimmer font, each cut with "..." on its own when the list is
+    narrow (a serial never disappears off the right edge with the name).  A
+    row without a second line is drawn as before."""
+    from PyQt5.QtCore import QRect
+    from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPalette
+    from PyQt5.QtWidgets import QApplication, QStyle, QStyledItemDelegate, QStyleOptionViewItem
+
+    class TwoLineDelegate(QStyledItemDelegate):
+        @staticmethod
+        def _small(font):
+            small = QFont(font)
+            size = font.pointSizeF()
+            if size > 0:
+                small.setPointSizeF(max(6.0, size * 0.86))
+            else:
+                small.setPixelSize(max(8, int(font.pixelSize() * 0.86)))
+            return small
+
+        def sizeHint(self, option, index):
+            size = super().sizeHint(option, index)
+            if index.data(SECOND_LINE):
+                size.setHeight(size.height() + QFontMetrics(self._small(option.font)).height() + 2)
+            return size
+
+        def paint(self, painter, option, index):
+            second = index.data(SECOND_LINE)
+            if not second:
+                super().paint(painter, option, index)
+                return
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            widget = opt.widget
+            style = widget.style() if widget is not None else QApplication.style()
+            first = opt.text
+            opt.text = ""  # the background, selection and icon only
+            style.drawControl(QStyle.CE_ItemViewItem, opt, painter, widget)
+            rect = style.subElementRect(QStyle.SE_ItemViewItemText, opt, widget)
+            selected = bool(opt.state & QStyle.State_Selected)
+            colour = opt.palette.color(QPalette.HighlightedText if selected else QPalette.Text)
+            dim = QColor(colour)
+            if not selected:
+                dim.setAlphaF(0.62)
+            small = self._small(opt.font)
+            big_metrics, small_metrics = QFontMetrics(opt.font), QFontMetrics(small)
+            top = rect.top() + max(0, (rect.height() - big_metrics.height()
+                                       - small_metrics.height() - 2) // 2)
+            painter.save()
+            painter.setFont(opt.font)
+            painter.setPen(colour)
+            painter.drawText(QRect(rect.left(), top, rect.width(), big_metrics.height()),
+                             int(Qt.AlignLeft | Qt.AlignVCenter),
+                             big_metrics.elidedText(first, Qt.ElideRight, rect.width()))
+            painter.setFont(small)
+            painter.setPen(dim)
+            painter.drawText(
+                QRect(rect.left(), top + big_metrics.height() + 2, rect.width(),
+                      small_metrics.height()),
+                int(Qt.AlignLeft | Qt.AlignVCenter),
+                small_metrics.elidedText(str(second), Qt.ElideRight, rect.width()))
+            painter.restore()
+
+    return TwoLineDelegate(parent)

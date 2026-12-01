@@ -6,11 +6,17 @@ Search order (first hit wins):
   1. an explicit path argument
   2. the ``TURBOADB_ADB`` / ``TURBOADB_SCRCPY`` environment variables
   3. the GUI's ``adb_path`` / ``scrcpy_path`` setting (``~/.turboadb/settings.json``)
-  4. what winget installed (``Google.PlatformTools``, ``Genymobile.scrcpy``)
-  5. TurboADB's managed download cache (``~/.turboadb/tools``)
-  6. binaries bundled inside this package (``turboadb/bin/...``), if present
-  7. the system ``PATH``
-  8. common Android SDK / install locations
+  4. TurboADB's own copy: what winget installed (``Google.PlatformTools``,
+     ``Genymobile.scrcpy``) or TurboADB's tools folder (``~/.turboadb/tools``),
+     whichever is the NEWER release (read from the executables themselves)
+  5. binaries bundled inside this package (``turboadb/bin/...``), if present
+  6. the system ``PATH``
+  7. common Android SDK / install locations
+
+5 to 7 are used only while TurboADB has no copy of its own, and never
+silently: the first use of one is logged as a warning, with where it came
+from.  The automatic update (``toolsdl.auto_update``) installs TurboADB's own
+copy, which then wins.
 
 Auto-detection (4 to 8) never looks in the current folder, and every answer is
 an absolute path.  A relative path given on purpose (1 to 3) names a file in
@@ -383,16 +389,149 @@ def _first_file(candidates) -> str | None:
     return None
 
 
+# --------------------------------------------------------------------------- #
+# Versions, and which copy is TurboADB's own
+# --------------------------------------------------------------------------- #
+# The release each executable said it is, by (name, path, mtime, size): a copy
+# replaced by an update has another mtime and is asked again.
+_VERSIONS: dict = {}
+_VERSIONS_LOCK = threading.Lock()
+_ADB_RELEASE = re.compile(r"Version\s+(\d+\.\d+\.\d+)")
+_SCRCPY_RELEASE = re.compile(r"scrcpy\s+v?(\d+\.\d+(?:\.\d+)?)")
+
+
+def _version_key(name: str, path: str):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (name, os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
+
+
+def tool_version(name: str, path: str | None, timeout: float = 15.0) -> str | None:
+    """The release of the *name* executable at *path* (``"37.0.3"`` for adb,
+    ``"5.0.1"`` for scrcpy), read from the executable itself (``adb version``,
+    ``scrcpy --version``); None when it does not run or names no release.
+
+    Cached per file: asking again costs nothing until the file changes."""
+    if not path:
+        return None
+    key = _version_key(name, path)
+    if key is None:
+        return None
+    with _VERSIONS_LOCK:
+        if key in _VERSIONS:
+            return _VERSIONS[key]
+    try:
+        if name == "adb":
+            found = _ADB_RELEASE.search(_adb_version_output(path, timeout=timeout))
+        else:
+            done = subprocess.run(
+                [path, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                timeout=timeout, creationflags=NO_WINDOW,
+            )
+            said = (done.stdout or b"") + b"\n" + (done.stderr or b"")
+            if isinstance(said, bytes):
+                said = said.decode("utf-8", "replace")
+            found = _SCRCPY_RELEASE.search(said)
+    except Exception:
+        return None  # did not run this time: asked again next time
+    version = found.group(1) if found else None
+    with _VERSIONS_LOCK:
+        if len(_VERSIONS) > 256:
+            _VERSIONS.clear()
+        _VERSIONS[key] = version
+    return version
+
+
+def _turboadb_copies(name: str) -> list:
+    """``[(path, source)]`` of TurboADB's own copies of *name* that exist:
+    winget's newest release folder, then the one in TurboADB's tools folder."""
+    found = []
+    winget = winget_copy(name)
+    if winget:
+        found.append((winget, "winget"))
+    cache = _first_file(_managed_candidates(name)[:1])
+    if cache:
+        found.append((cache, "turboadb"))
+    return found
+
+
+def managed_copy(name: str) -> str | None:
+    """TurboADB's own copy of *name*: winget's or the one in TurboADB's tools
+    folder, whichever is the newer release.  winget's when both say the same
+    release, or a release can't be read (the order before 6.6.0).
+
+    Only with two copies is a release read: one copy is simply that one."""
+    copies = _turboadb_copies(name)
+    if len(copies) < 2:
+        return copies[0][0] if copies else None
+    best, best_version = copies[0][0], parse_version(tool_version(name, copies[0][0]) or "0")
+    for path, _source in copies[1:]:
+        version = parse_version(tool_version(name, path) or "0")
+        if version > best_version:
+            best, best_version = path, version
+    return best
+
+
+# Where each source of a copy is, for a person reading a report.
+SOURCE_TEXT = {
+    "explicit": "the path given",
+    "env": "environment variable",
+    "setting": "Settings > Tools path",
+    "winget": "winget",
+    "turboadb": "TurboADB's tools folder",
+    "scrcpy-adb": "the adb inside scrcpy's folder",
+    "bundled": "bundled inside the TurboADB package",
+    "path": "PATH",
+    "sdk": "Android SDK / install location",
+}
+# The fallbacks already reported in this process, so each is logged once.
+_FALLBACK_LOGGED: set = set()
+
+
+def _discover_with_source(name: str) -> tuple:
+    """``(path, source)`` of the copy of *name* auto-detection uses, or
+    ``(None, None)``: TurboADB's own copy (see :func:`managed_copy`), then the
+    adb inside scrcpy's folder (adb only), the package's bundled copy, PATH
+    and the SDK locations; never one in the current folder."""
+    own = managed_copy(name)
+    if own:
+        winget = winget_copy(name)
+        return own, ("winget" if winget and _same_path(own, winget) else "turboadb")
+    for candidates, source in (
+        (_managed_candidates(name)[1:] + _winget_scrcpy_adb(name), "scrcpy-adb"),
+        (_bundled_candidates(name), "bundled"),
+    ):
+        hit = _first_file(candidates)
+        if hit:
+            return hit, source
+    hit = _on_path(name)
+    if hit:
+        return hit, "path"
+    hit = _first_file(_sdk_candidates(name))
+    return (hit, "sdk") if hit else (None, None)
+
+
 def _discover(name: str) -> str | None:
-    """The winget, managed, bundled, PATH and SDK copies of *name*, in that
-    order; never one in the current folder."""
-    return (
-        _first_file(
-            _winget_candidates(name) + _managed_candidates(name)
-            + _winget_scrcpy_adb(name) + _bundled_candidates(name)
-        )
-        or _on_path(name)
-        or _first_file(_sdk_candidates(name))
+    """The copy of *name* auto-detection uses (see :func:`_discover_with_source`)."""
+    path, source = _discover_with_source(name)
+    if path and source in ("bundled", "path", "sdk"):
+        _log_fallback(name, path, source)
+    return path
+
+
+def _log_fallback(name: str, path: str, source: str) -> None:
+    """Say, once per copy, that a copy TurboADB does not keep up to date is
+    used: it never happens silently."""
+    key = (name, os.path.normcase(path))
+    if key in _FALLBACK_LOGGED:
+        return
+    _FALLBACK_LOGGED.add(key)
+    _log.warning(
+        "TurboADB has no %s of its own yet; using %s (%s). TurboADB does not keep that "
+        "copy up to date: 'turboadb update %s' installs its own, which is used from then on.",
+        name, path, SOURCE_TEXT.get(source, source), name,
     )
 
 
@@ -462,12 +601,80 @@ def _resolve(name: str, explicit, env_var: str) -> str | None:
     return found
 
 
+def locate(name: str, explicit: str | None = None) -> dict:
+    """Which copy of *name* TurboADB runs, and why, without raising:
+    ``{"path", "source", "configured", "error", "note"}``.
+
+    *source* is a key of :data:`SOURCE_TEXT` (``"env"``, ``"setting"``,
+    ``"winget"``, ``"turboadb"``, ``"path"`` …).  *error* says why a path set on
+    purpose is not used (``path`` is None then); *note* that the Settings
+    path names nothing and another copy is used.  The same decision as
+    :func:`find_adb` / :func:`find_scrcpy`."""
+    env_var = "TURBOADB_ADB" if name == "adb" else "TURBOADB_SCRCPY"
+    env = (os.environ.get(env_var) or "").strip() or None
+    setting = None if (explicit or env) else _gui_setting(name)
+    if explicit:
+        value, source = explicit, "explicit"
+    elif env:
+        value, source = env, "env"
+    else:
+        value, source = setting, "setting"
+    out = {"path": None, "source": None, "configured": value, "error": None, "note": None}
+    if value:
+        if source == "explicit" and _is_setting(name, value):
+            source = "setting"
+        hit = _path_candidate(name, value)
+        if hit:
+            out.update(path=hit, source=source)
+            return out
+        if source != "setting":
+            out["source"] = source
+            out["error"] = str(_not_found_at(name, value, env_var if source == "env" else None)
+                               ).splitlines()[0]
+            return out
+    path, found = _discover_with_source(name)
+    out.update(path=path, source=found)
+    if value:
+        out["note"] = _stale_setting_text(name, value, path)
+    return out
+
+
+def all_copies(name: str) -> list:
+    """``[(path, source)]`` of every copy of *name* auto-detection can see, in
+    the order it looks (TurboADB's own first), each once.  For reports: none
+    of them is run here."""
+    seen, out = set(), []
+
+    def add(path, source):
+        if not path or not _is_absolute(path) or not os.path.isfile(path):
+            return
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append((path, source))
+
+    package = WINGET_PACKAGES.get(name)
+    for path in (_winget_files(package, _exe(name)) if package else []):
+        add(path, "winget")
+    candidates = _managed_candidates(name)
+    for path in candidates[:1]:
+        add(path, "turboadb")
+    for path in candidates[1:] + _winget_scrcpy_adb(name):
+        add(path, "scrcpy-adb")
+    for path in _bundled_candidates(name):
+        add(path, "bundled")
+    add(_on_path(name), "path")
+    for path in _sdk_candidates(name):
+        add(path, "sdk")
+    return out
+
+
 def find_adb(explicit: str | None = None) -> str:
     """Return an absolute path to ``adb`` or raise a guided ADBNotFoundError.
 
-    Precedence: *explicit* > ``TURBOADB_ADB`` > GUI setting > winget's copy >
-    managed/bundled tools > ``PATH`` > SDK locations. Does not modify the
-    process environment.
+    Precedence: *explicit* > ``TURBOADB_ADB`` > GUI setting > TurboADB's own
+    copy (winget's or its tools folder's, the newer release) > bundled tools >
+    ``PATH`` > SDK locations. Does not modify the process environment.
     """
     path = _resolve("adb", explicit, "TURBOADB_ADB")
     if path:
@@ -1266,16 +1473,22 @@ def diagnose() -> dict:
     (``TURBOADB_ADB`` / ``TURBOADB_SCRCPY``) is not used: that path is to be
     corrected, and a download would not change it."""
     info = {"adb": None, "adb_path": None, "adb_error": None,
-            "scrcpy": None, "scrcpy_path": None, "scrcpy_error": None}
+            "scrcpy": None, "scrcpy_path": None, "scrcpy_error": None,
+            "adb_release": None, "adb_source": None,
+            "scrcpy_release": None, "scrcpy_source": None}
     try:
         info["adb_path"] = find_adb()
         info["adb"] = adb_version(info["adb_path"])
+        info["adb_release"] = tool_version("adb", info["adb_path"])
+        info["adb_source"] = locate("adb").get("source")
     except ADBNotFoundError as exc:
         if getattr(exc, "configured", None):
             info["adb_error"] = str(exc).splitlines()[0]
     try:
         info["scrcpy_path"] = find_scrcpy()
         info["scrcpy"] = "found"
+        info["scrcpy_release"] = tool_version("scrcpy", info["scrcpy_path"])
+        info["scrcpy_source"] = locate("scrcpy").get("source")
     except ADBNotFoundError as exc:
         if getattr(exc, "configured", None):
             info["scrcpy_error"] = str(exc).splitlines()[0]

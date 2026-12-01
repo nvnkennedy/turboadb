@@ -307,6 +307,37 @@ def _no_ffmpeg_download(monkeypatch):
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _no_internet():
+    """No test reaches the internet: ``urllib.request.urlopen`` answers any
+    host but this PC's own with "no network" (the control API's tests talk to
+    127.0.0.1).  A test that fakes ``urlopen`` replaces this for itself.
+
+    For the whole run, as ``_no_release_lookup``: a window a test leaves open
+    runs its once-a-day adb / scrcpy update later, on a worker of its own, in
+    whichever test is running then.  In a test that had turned automatic
+    downloads back on, one downloaded Google's platform-tools into that test's
+    profile, and the window started an adb server from it."""
+    import socket
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    real = urllib.request.urlopen
+
+    def guarded(url, *args, **kwargs):
+        target = getattr(url, "full_url", url)
+        host = (urllib.parse.urlparse(str(target)).hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            raise urllib.error.URLError(socket.gaierror(11001, f"no test reaches {host}"))
+        return real(url, *args, **kwargs)
+
+    stand_in = pytest.MonkeyPatch()
+    stand_in.setattr(urllib.request, "urlopen", guarded)
+    yield
+    stand_in.undo()
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _no_release_lookup():
     """The update check asks GitHub whichever TurboADB runs: a main window does
     2.5 s after it opens, "Check for updates" at once.  No test reaches the

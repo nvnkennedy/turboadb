@@ -38,12 +38,17 @@ def no_downloads(monkeypatch):
     return asked
 
 
-def test_an_update_asks_winget_without_force(no_downloads):
-    """winget's --force takes the installed copy away first."""
+def test_an_update_never_takes_the_installed_copy_away(no_downloads, monkeypatch):
+    """winget's --force takes the installed copy away first: 6.6.0's update
+    does not go through winget at all, but installs the publisher's release
+    beside it (toolsdl.update_tool)."""
+    live = []
+    monkeypatch.setattr(toolsdl, "_download_adb_live", lambda *a: live.append("adb") or "a")
+    monkeypatch.setattr(toolsdl, "_download_scrcpy_live", lambda *a: live.append("scrcpy") or "s")
     checks = {tool: {"upgrade": True, "installed": None, "latest": "9.9.9"}
               for tool in ("adb", "scrcpy")}
     toolsdl.upgrade_tools(checks=checks)
-    assert sorted(no_downloads) == [("adb", False), ("scrcpy", False)]
+    assert no_downloads == [] and live == ["adb", "scrcpy"]
 
 
 def test_a_reinstall_the_user_asks_for_still_forces(no_downloads):

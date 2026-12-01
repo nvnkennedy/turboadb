@@ -6644,7 +6644,10 @@ class ADBHandler:
         the widely-supported H.264 codec named and audio off.  Nothing else is
         forced.  scrcpy already falls back to a forward tunnel where
         ``adb reverse`` is blocked, and retries by itself at a smaller size when
-        an encoder cannot take the display's full one.
+        an encoder cannot take the display's full one.  Audio asked for on
+        purpose stays on: an ``audio_source`` (the automotive playback audio,
+        :meth:`ScrcpyOptions.use_automotive_audio`, is one).  Audio is a stream
+        of its own, so it changes nothing of the video profile.
         """
         def _do():
             from .scrcpy import launch_scrcpy
@@ -6658,15 +6661,16 @@ class ADBHandler:
                 opts = ScrcpyOptions(**kwargs)
             if compat:
                 opts.video_codec = opts.video_codec or "h264"
-                opts.no_audio = True
+                if not opts.audio_source:
+                    opts.no_audio = True
                 opts.stay_awake = False  # a head unit stays on by itself
             adb = self.adb_path  # pin scrcpy to OUR adb (avoids server clashes)
             # Do not synchronously probe or restart adb here.  TurboADB already
-            # maintains its bundled adb server while discovering the device; an
+            # maintains its adb server while discovering the device; an
             # extra ``get-state`` / ``start-server`` sequence delayed every
             # screen launch by up to ten seconds and could race scrcpy's own
             # server startup.  scrcpy is launched immediately with that exact
-            # same bundled adb binary and reports any genuine connection error.
+            # same adb executable and reports any genuine connection error.
             from .scrcpy import TUNNEL_PORT_FIREWALL_RANGE
 
             self._emit(
@@ -6683,6 +6687,14 @@ class ADBHandler:
                 log_path=log_path,
                 adb_path=adb,
             )
+            # which executables really run, at every start (the GUI's log too)
+            if getattr(session, "scrcpy_path", None):
+                self._emit(
+                    logging.INFO,
+                    f"scrcpy {session.scrcpy_version or '(release unknown)'} "
+                    f"({session.scrcpy_path}) with adb {session.adb_version or '(release unknown)'} "
+                    f"({session.adb_path or adb})",
+                )
             # launch_scrcpy decided, from one lookup, whether the "remote" adb
             # server is really THIS machine (the device is local, just addressed
             # by its LAN IP): then scrcpy runs LOCALLY, with no network video
@@ -6705,6 +6717,33 @@ class ADBHandler:
             return session
 
         return self._guard("mirror", _do, safe=safe)
+
+    def capture_audio(self, out: Optional[str] = None, *, start: bool = True,
+                      timeout: float = 30.0, **kwargs):
+        """This device's playback audio, recorded by scrcpy with no window and
+        no video, in the automotive configuration (``--audio-source=playback
+        --audio-dup --require-audio --audio-buffer=50``): a
+        :class:`turboadb.audio.AudioCapture` with this handler's device, adb
+        and scrcpy, started unless *start* is False (then call its
+        ``start()``).  Keyword args go to AudioCapture (``format``, ``play``,
+        ``duration``, ``on_event``, ``on_pcm``, ``level_interval``,
+        ``pcm_port``).
+
+        Raises :class:`turboadb.audio.AudioCaptureError` with scrcpy's own
+        error when it cannot capture; ``.stop()`` ends it and finishes the
+        file."""
+        from .audio import AudioCapture
+
+        cfg = self.config
+        if cfg.host and not cfg.is_remote_server:
+            self.connect_tcp(cfg.host, cfg.port, safe=True)  # scrcpy needs it known to adb
+        capture = AudioCapture(
+            self._serial, out, scrcpy_path=cfg.scrcpy_path, adb_path=self.adb_path,
+            adb_server_host=cfg.adb_server_host, adb_server_port=cfg.adb_server_port, **kwargs,
+        )
+        if start:
+            capture.start(timeout=timeout)
+        return capture
 
     # ------------------------------------------------------------------ #
     # Context manager

@@ -32,8 +32,9 @@ options, straight from the installed version.
 ## Getting started
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.5.0/turboadb-6.5.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl
 turboadb doctor                                   # are adb and scrcpy available?
+turboadb tools status                             # which adb / scrcpy run, and are they the newest?
 turboadb devices                                  # what's attached
 turboadb -s 10BE330KG9000AF info                  # talk to one device by serial
 turboadb -s 192.168.1.50:5555 screenshot shot.png # …or a network device
@@ -44,7 +45,9 @@ turboadb -s @bench info                           # …and use it by name
 
 `adb` and `scrcpy` download themselves into `~/.turboadb/tools` on first use, so
 they don't need to be on your PATH: adb on Windows, macOS and x86-64 Linux,
-scrcpy on Windows. Elsewhere TurboADB uses the ones it finds on PATH. Neither
+scrcpy on Windows. Elsewhere TurboADB uses the ones it finds on PATH. Once a day
+TurboADB brings them to the newest release by itself (see
+[`update`](#turboadb-update)), and the newest copy it has is the one it runs. Neither
 is ever taken from the current folder: name one you keep there with its folder
 (`--adb-path .\adb.exe`).
 
@@ -73,24 +76,29 @@ put `--` before the words to send them exactly as written.
 | `--json` | Machine-readable output (see below). |
 | `-V`, `--version` | Print the TurboADB version. |
 
-`doctor`, `fetch-tools`, `upgrade-tools`, `self-update`, `shortcut`, `gui` and
-`deploy-serve` don't talk to a device, so of these options they take only
+`doctor`, `fetch-tools`, `upgrade-tools`, `update`, `version`, `tools`, `self-update`,
+`shortcut`, `gui` and `deploy-serve` don't talk to a device, so of these options they take only
 `--json` (before or after the command name, like everything else).
 
 ## Output and exit codes
 
 With `--json`, every command prints **one** JSON document on stdout and nothing
 else; progress and warnings go to stderr, so `turboadb … --json | jq` always
-works.
+works. Three commands follow something that goes on, and print one JSON object
+per line (JSON Lines) instead: [`audio`](#turboadb-audio) (one event a line; on
+stderr when `--pcm-out -` puts the samples on stdout), [`update`](#turboadb-update)
+(progress, a result per tool, done) and [`scrcpy`](#turboadb-scrcpy) (`started`
+or `failed`, then with `--wait` `ended`).
 
 Commands that return data print it as JSON (`devices`, `info`, `shell`, `adb`,
 `push`, `pull`, `ls`, `stat`, `packages`, `displays`, `getprop`, `battery`,
 `health`, `build-info`, `call-log`, `sms`, `phone-support`, `targets list`,
-`forward --list`, `doctor`, `fetch-tools`, `upgrade-tools`, `self-update` …).
+`forward --list`, `doctor`, `fetch-tools`, `upgrade-tools`, `update`, `version`,
+`tools status`, `self-update` …).
 Actions print `{"ok": true, "message": "…"}` (so do the `targets` actions, and
 `forward` / `reverse` once Ctrl+C has removed the rule); commands that return a
-value (`pair`, `disconnect`, `restart-server`, `connect`, `scrcpy` →
-`{"pid": N}` …) print `{"ok": true, "result": …}`; commands that save a file
+value (`pair`, `disconnect`, `restart-server`, `connect` …) print
+`{"ok": true, "result": …}`; commands that save a file
 print `{"ok": true, "path": "…"}`. `health --full` and `build-info --full` print
 `{"ok": true, "report": "…"}` unless `-o FILE` is given, `record` prints
 `{"ok": true, "paths": [...]}` (every part of a `--continuous` recording),
@@ -102,7 +110,9 @@ step failed), and `logcat` streams plain lines.
 | `0` | Success. |
 | `1` | The action failed or the device refused it, an adb error, or invalid input (the reason is printed as one `ERROR:` line). |
 | `2` | Wrong command-line usage (for example a missing argument). |
-| `3` | adb could not be found — run `turboadb fetch-tools` or set `TURBOADB_ADB` — or `--adb-path` / `TURBOADB_ADB` names no adb (correct it). |
+| `3` | adb could not be found — run `turboadb fetch-tools` or set `TURBOADB_ADB` — or `--adb-path` / `TURBOADB_ADB` names no adb (correct it). The same for scrcpy (`scrcpy`, `audio`). |
+| `4` | `scrcpy` / `audio`: the device gives no audio of that source (car playback needs Android 13), or capturing it failed: scrcpy's own words are printed. |
+| `124` | `scrcpy` / `audio`: scrcpy did not reach the device within `--start-timeout`. |
 | `130` | Stopped with Ctrl+C. |
 
 `shell` and `adb` exit with the device command's own exit code.
@@ -113,7 +123,8 @@ step failed), and `logcat` streams plain lines.
 |---|---|
 | `TURBOADB_ADB` | Path to the adb executable to use. A path that names no adb is an error (exit 3), never a reason to use or download another one. |
 | `TURBOADB_SCRCPY` | Path to the scrcpy executable to use (the same rule). |
-| `TURBOADB_AUTO_FETCH=0` | Never install adb / scrcpy automatically (offline, CI or locked-down machines). |
+| `TURBOADB_AUTO_FETCH=0` | Never install or update adb / scrcpy automatically (offline, CI or locked-down machines); `turboadb update` still works. |
+| `TURBOADB_AUDIO_PIPE=0` | `turboadb audio`: scrcpy records to a file TurboADB reads as it grows, not into a pipe. |
 | `ANDROID_ADB_SERVER_PORT` | adb's own variable: moves the local adb server off port 5037. TurboADB follows it everywhere the default port applies (its server checks, the device list and `--adb-port 5037`). |
 | `VISUAL`, `EDITOR` | The editor `turboadb edit` opens. |
 | `TURBOADB_API_TOKEN` | The token of the control API that `turboadb gui --api-port` starts (otherwise it makes one and writes it to the handshake file). TurboADB removes it from its environment, so nothing it starts inherits it. |
@@ -157,7 +168,8 @@ turboadb fetch-tools --scrcpy-only --force
 ```
 
 ### `turboadb upgrade-tools`
-Update adb and scrcpy, downloading only when a newer version exists.
+Update adb and scrcpy, downloading only when a newer version exists: the same
+update as [`update all`](#turboadb-update), with the older output.
 
 | Option | Meaning |
 |---|---|
@@ -167,6 +179,76 @@ Update adb and scrcpy, downloading only when a newer version exists.
 ```bash
 turboadb upgrade-tools --check
 turboadb upgrade-tools --check --json
+```
+
+### `turboadb update`
+Bring TurboADB's own adb and/or scrcpy to the newest release: Google's
+platform-tools (checked against Google's manifest) and scrcpy's latest GitHub
+release (checked against its `SHA256SUMS`), into `~/.turboadb/tools`, the place
+TurboADB can always write to (also when it runs inside another program,
+whose own folder may be read-only). The new copy is swapped in
+while the adb server keeps running, so no device is dropped: the server runs
+the new adb from its next start, every new adb command and every new scrcpy at
+once. The newest copy TurboADB has (its tools folder's or winget's) is the one
+it runs; an older one is never used. A release older than the one installed is
+never installed.
+
+TurboADB does the same by itself **once a day** (an hour later after a check
+that could not reach Google or GitHub): the window at start and every hour
+(also embedded in another program), and `scrcpy` and `audio` before they start.
+Off with Settings › Tools › "Keep adb and scrcpy up to date by themselves", or
+`TURBOADB_AUTO_FETCH=0`. A tool whose path is set on purpose (`TURBOADB_ADB`,
+`TURBOADB_SCRCPY`, Settings › Tools) is not updated by itself; `update` still
+updates TurboADB's own copy and says that the chosen path is used instead.
+
+| Option | Meaning |
+|---|---|
+| `TOOL` | `adb`, `scrcpy` or `all` (default). |
+| `--check` | Only say whether a newer release exists; download nothing. |
+| `--force` | Download and install it again even when it is the newest. |
+| `--json` | One event per line: `{"event": "checking", "tool"}`, `{"event": "progress", "tool", "stage": "download", "percent"}` (every 5 %) and `{"event": "progress", "tool", "stage": "install"}`, then `{"event": "result", "tool", "state", "before", "after", "latest", "path", "source", "pinned", "error", …}` and at the end `{"event": "done", "ok"}`. `state` is `updated`, `up-to-date`, `update-available` and `missing` (with `--check`), `unknown`, `failed`, `busy` or `not-downloadable`. |
+
+Exit code `1` when an update failed or the newest release could not be read
+(the copy that works is kept, and the reason is printed).
+
+```bash
+turboadb update
+turboadb update scrcpy
+turboadb update --check --json
+```
+
+### `turboadb version`
+The release of TurboADB, and of the adb and scrcpy it runs, read from the
+executables themselves (`adb version`, `scrcpy --version`), with where each one
+is and where it came from.
+
+| Option | Meaning |
+|---|---|
+| `TOOL` | `adb`, `scrcpy`, `turboadb` or `all` (default). |
+| `--json` | `{"version", "path", "source", "error"}` (for `all`: one per tool). |
+
+Exit code `3` when a tool is not found.
+
+```bash
+turboadb version
+turboadb version scrcpy --json
+```
+
+### `turboadb tools`
+`turboadb tools status`: for adb and scrcpy the copy TurboADB runs (its path, the
+release it reports, where it came from), the newest release and whether it is
+that, every other copy found on the PC with its release (older ones are never
+used), the running adb server (asked without starting one) and the automatic
+update (on or off, the last check, the next).
+
+| Option | Meaning |
+|---|---|
+| `status --check` | Ask Google and GitHub for the newest releases now (otherwise what the last check found). |
+| `--json` | The whole report as one object: `turboadb`, `auto_update` (`enabled`, `why_off`, `interval_hours`, `last_check`, `next_check`), `adb_server` (`port`, `running`, `version`, `executable`, `same_as_adb`), and `tools`, a list with one object per tool (also as `adb` and `scrcpy`): `name`, `path`, `source`, `version`, `latest`, `state` (`up-to-date`, `update-available`, `older-in-use`: a path set on purpose while a newer one is out or on the PC, `not-found`, `unknown`: the newest not read yet, `not-downloadable`), `error`, and `copies` (every copy found: `path`, `source`, `version`, `in_use`, `relation`). |
+
+```bash
+turboadb tools status
+turboadb tools status --check --json
 ```
 
 ### `turboadb self-update`
@@ -773,12 +855,16 @@ turboadb -s SERIAL record drive.mp4 --continuous --display 0
 ```
 
 ### `turboadb scrcpy`
-Mirror and control the screen with scrcpy.
+Mirror and control the screen with scrcpy. It says it started only once scrcpy
+has reached the device and is still running a moment later; when scrcpy fails
+it prints scrcpy's own error line and output and exits `1` (`4` when it is the
+audio, `124` when scrcpy did not reach the device in time). The scrcpy and adb
+that run are named first, with their releases, then the command line.
 
 | Option | Meaning |
 |---|---|
 | `--display-id N` | Mirror this display. |
-| `--compat` | Compatibility profile for head units: scrcpy's own defaults, with H.264 named and no audio. |
+| `--compat` | Compatibility profile for head units: scrcpy's own defaults, with H.264 named and no audio unless an audio source is asked for (`--automotive-audio`, `--audio-source`). |
 | `--max-size PX` | Limit the longer side, for example `1280`. |
 | `--bit-rate RATE` | Video bitrate, for example `8M`. |
 | `--max-fps N` | Frame-rate cap. |
@@ -794,6 +880,8 @@ Mirror and control the screen with scrcpy.
 | `--audio-buffer MS` | Audio buffer. |
 | `--audio-output-buffer MS` | Playback buffer on the PC. |
 | `--audio-dup` | Keep playing sound on the device too (with `--audio-source playback`). |
+| `--require-audio` | Fail when the device gives no audio, instead of mirroring without it. |
+| `--automotive-audio` | The head units' playback audio, exactly `--audio-source=playback --audio-dup --require-audio --audio-buffer=50` (codec, bit rate and buffers stay scrcpy's own); also with `--compat`. |
 | `--record FILE` | Also record to a file. |
 | `--record-format FORMAT` | `mp4` or `mkv`. |
 | `--no-playback` | Don't show the video (for example to only `--record`). |
@@ -808,17 +896,89 @@ Mirror and control the screen with scrcpy.
 | `--video-source SOURCE` | `display` (default) or `camera`. |
 | `--camera-facing FACING` | `front`, `back` or `external` (with `--video-source camera`). |
 | `--camera-size WxH` | Camera resolution. |
-| `--log FILE` | Write scrcpy's own log to a file (for troubleshooting). |
-| `--wait` | Block until the scrcpy window closes. |
-| `--json` | Print `{"ok": true, "result": {"pid": N}}` instead of the launch message. |
+| `--log FILE` | Write scrcpy's own log to a file (for troubleshooting). scrcpy's output also goes to stderr while it starts. |
+| `--start-timeout SECONDS` | How long scrcpy may take to reach the device (default `30`). |
+| `--no-auto-update` | Skip the once-a-day adb / scrcpy update before starting. |
+| `--wait` | Block until the scrcpy window closes; exit with scrcpy's exit code. |
+| `--json` | One line `{"ok": true, "event": "started", "result": {"pid": N}, "pid", "device", "scrcpy": {"path", "version"}, "adb": {…}, "command": […]}`, or `{"ok": false, "event": "failed", "state", "kind", "error", "exit_code", "output", …}`; with `--wait` then `{"event": "ended", "exit_code", "error", "kind"}`. |
 
 ```bash
 turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M
 turboadb -s SERIAL scrcpy --compat --display-id 2 --log scrcpy.log
 turboadb -s SERIAL scrcpy --bit-rate 16M --audio-source playback --audio-dup
+turboadb -s SERIAL scrcpy --automotive-audio
+turboadb -s SERIAL scrcpy --audio-source=playback --audio-dup --require-audio --audio-buffer=50
 turboadb -s SERIAL scrcpy --no-playback --record drive.mkv --record-format mkv
 turboadb -s SERIAL scrcpy --video-source camera --camera-facing front
 turboadb --adb-host lab-pc-01 -s DEVICE scrcpy --render-driver software --wait
+```
+
+### `turboadb audio`
+Record the device's playback audio with scrcpy, with no window and no video:
+the head units' configuration `--audio-source=playback --audio-dup
+--require-audio --audio-buffer=50` (the car keeps playing), plus scrcpy's
+--no-video, --no-window and --no-control, its --no-audio-playback (unless
+`--play`), and the file.
+It runs until `--duration`, Ctrl+C, a line `stop` on stdin, or the end of stdin
+when that is a pipe (the program that started it closed it or ended); the file is
+always finished. scrcpy runs in TurboADB's kill-on-close job, so it ends with
+this command whatever ends it.
+
+scrcpy records into a pipe TurboADB owns (a named pipe on Windows, a FIFO
+elsewhere), so nothing piles up on disk however long it runs, and TurboADB
+hands the samples on: to stdout or a file (`--pcm-out`), into `--out` (a WAV it
+writes itself), as `level` events and on `--pcm-port`. A scrcpy that cannot
+open the pipe makes it start again recording to a file it reads as it grows, and
+a `warning` event (`pipe-unavailable`) says so (`TURBOADB_AUDIO_PIPE=0` always
+records to such a file). Events are written by a thread of their own: a program
+that reads them late never stalls the samples (when it falls far behind,
+`level` and `log` events are dropped). A scrcpy that fails reports its own words, never
+"started": exit `4` when the device gives no audio of that source (car playback
+needs Android 13), `1` for any other failure, `124` when it did not reach the
+device within `--start-timeout`.
+
+`--format wav` (the default) adds `--audio-codec raw`: the file is uncompressed
+PCM, 48 kHz, signed 16-bit little-endian, stereo, and the samples are also
+delivered live (`level` events, `--pcm-port`). `--format opus` keeps scrcpy's
+own codec (Opus) and adds nothing to the four options: the file is small, and
+there are no live samples.
+
+| Option | Meaning |
+|---|---|
+| `--out FILE` | Where to save it (default `audio-<serial>-<date>-<time>.<format>` in the current folder; no file with `--pcm-out` unless asked). |
+| `--pcm-out TARGET` | Write the raw samples (s16le, no header) as they arrive: `-` for stdout (then every message and `--json` event goes to stderr), or a file. |
+| `--rate HZ` | The rate the samples are delivered at (default `48000`, scrcpy's own; another is interpolated). |
+| `--channels N` | `2` (default) or `1` (mixed down). |
+| `--format FORMAT` | `wav` (default) or `opus`. |
+| `--duration SECONDS` | Stop by itself after this long. |
+| `--play` | Also play it on this PC. |
+| `--levels MS` | With `--json`: a `level` event every MS milliseconds of audio (default `100`; `0`: none). |
+| `--pcm-port PORT` | Also serve the raw samples (no header) to every client of `127.0.0.1:PORT`; `0` picks a free port, named in the `started` event (`--format wav` only). |
+| `--start-timeout SECONDS` | How long scrcpy may take to start capturing (default `30`). |
+| `--no-auto-update` | Skip the once-a-day adb / scrcpy update before starting. |
+| `--json` | One event per line on stdout (below); without it, a line when it starts and one when the file is saved, scrcpy's output on stderr. |
+
+The events (each also has `"time"`, epoch seconds):
+
+| Event | Fields |
+|---|---|
+| `starting` | `serial`, `format`, `out`, `record_to`, `command` (scrcpy's whole command line), `scrcpy` and `adb` (`{"path", "version"}`: what really runs). |
+| `started` | `pid`, `device` (as scrcpy's server names it), `format`, `out`, `rate`, `channels`, `sample_format` (`s16le`), `pcm_port`, `audio_source` (`playback`), `record_to` (`pipe` or `file`). |
+| `receiving` | The first audio arrived: `after` (seconds after the start). |
+| `level` | `t` (seconds of audio), `peak` and `rms` per channel, 0.0 to 1.0. |
+| `log` | `line`: a line scrcpy printed. |
+| `warning` | `code` (`no-audio-data`: nothing arrived 5 s after the start; `pipe-unavailable`), `message`. |
+| `failed` | `state` (`failed` or `timeout`), `kind`, `error` (scrcpy's own line), `exit_code`, `output` (all scrcpy printed). |
+| `ended` | `ok`, `reason` (`stopped`, `duration`, `output-closed`: the reader of `--pcm-out` went away, or `scrcpy-exit`), `exit_code`, `error`, `kind`, `out`, `format`, `seconds` (of audio), `bytes` (of the samples delivered). |
+
+`kind` is `audio-unsupported`, `audio-capture`, `unauthorized`, `no-device`,
+`disconnected`, `adb`, `options`, `record`, `server`, `timeout` or empty.
+
+```bash
+turboadb -s SERIAL audio --out drive.wav --duration 60
+turboadb -s SERIAL audio --out drive.wav --json --pcm-port 0
+turboadb -s SERIAL audio --pcm-out - --json        # raw PCM on stdout, events on stderr
+turboadb -s SERIAL audio --format opus --out drive.opus
 ```
 
 ### `turboadb screen`

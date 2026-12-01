@@ -354,7 +354,7 @@ def test_upgrade_tools_cli_checks_once_and_fails_on_download_error(monkeypatch):
         raise ADBError("download failed")
 
     monkeypatch.setattr(toolsdl, "check_updates", checks)
-    monkeypatch.setattr(toolsdl, "download_platform_tools", broken)
+    monkeypatch.setattr(toolsdl, "_download_adb_live", lambda *a, **kw: broken())
     assert cli.main(["upgrade-tools"]) == 1
     assert calls == [1]
 
@@ -1062,7 +1062,9 @@ def test_cli_scrcpy_connects_network_target(fake_adb, monkeypatch):
     monkeypatch.setattr(cli, "adb_available", lambda *a: True)
     monkeypatch.setattr(cli, "scrcpy_available", lambda *a: True)
     fake_adb.add(lambda argv: "connect" in argv, stdout="connected to 10.0.0.5:5555")
-    monkeypatch.setattr(ADBHandler, "mirror", lambda self, opts: types.SimpleNamespace(pid=42))
+    from fakescrcpy import started_session
+
+    monkeypatch.setattr(ADBHandler, "mirror", lambda self, opts, **kw: started_session(42))
     assert cli.main(["-s", "10.0.0.5:5555", "scrcpy"]) == 0
     assert any(c[-2:] == ["connect", "10.0.0.5:5555"] for c in fake_adb.calls)
 

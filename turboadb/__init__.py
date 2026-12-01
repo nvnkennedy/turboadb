@@ -29,10 +29,11 @@ exceptions (ideal for GUIs). The raw adb path is always at ``dev.adb_path``.
 
 from __future__ import annotations
 
-__version__ = "6.5.0"
+__version__ = "6.6.0"
 
 from .config import (
     ADBConfig,
+    AUTOMOTIVE_AUDIO_ARGS,
     ScrcpyOptions,
     format_host_port,
     parse_host_port,
@@ -57,12 +58,15 @@ from .devices import (
     open_firewall,
 )
 from .scrcpy import launch_scrcpy, ScrcpySession, resolve_host, is_remote_session, is_local_host
+from .audio import AudioCapture, AudioCaptureError
 from .tools import (
     find_adb,
     find_scrcpy,
     adb_available,
     scrcpy_available,
     adb_version,
+    tool_version,
+    locate,
     diagnose,
     ADB_DOWNLOAD,
     SCRCPY_DOWNLOAD,
@@ -74,6 +78,10 @@ from .toolsdl import (
     tools_dir,
     check_updates,
     upgrade_tools,
+    update_tool,
+    check_tool,
+    auto_update,
+    tools_report,
 )
 from .results import (
     TIMEOUT_EXIT_CODE, CommandResult, TransferResult, StreamResult, OperationResult, strip_ansi,
@@ -98,7 +106,16 @@ __all__ = [
     "ADBHandler",
     "ADBDevice",
     "ADBConfig",
+    "AUTOMOTIVE_AUDIO_ARGS",
     "ScrcpyOptions",
+    "AudioCapture",
+    "AudioCaptureError",
+    "tool_version",
+    "locate",
+    "update_tool",
+    "check_tool",
+    "auto_update",
+    "tools_report",
     "format_host_port",
     "parse_host_port",
     "validate_port",

@@ -31,6 +31,7 @@ from .status_bar import StatusBar, StatusChip
 from .device_tab import DeviceTab
 from . import settings as settings_mod
 from .adb_path import gui_adb_path
+from .qtutil import (SECOND_LINE, make_two_line_delegate)
 from .qtutil import (AnimatedTabWidget, FunctionThread, disconnect_signals,
                      park_thread, thread_running)
 
@@ -64,7 +65,7 @@ _LOCAL_ADB_HOST = "127.0.0.1"
 # ones a given worker does not have.
 _WORKER_ATTRS = ("_poll", "_tracker", "_adb_init", "_as", "_dl", "_share",
                  "_unshare", "_deploy", "_sc", "_upd_chk", "_tools_chk", "_upd_run",
-                 "_upd_quiet", "_disc", "_bcast", "_pair")
+                 "_upd_quiet", "_disc", "_bcast", "_pair", "_tools_auto")
 _WORKER_SIGNALS = ("result", "failed", "ready", "note", "done", "fail", "progress",
                    "stage", "msg", "status", "line", "finished")
 
@@ -459,18 +460,14 @@ class _ToolsDownloadThread(QThread):
     def __init__(self, mode="fetch", force=False):
         super().__init__()
         self.mode, self.force = mode, force
-        # for an upgrade: what the check before it found (see _tools_check_worker)
-        self.checks = None
         # whether the local adb server answers afterwards (replacing adb stops it)
         self.server_up = False
 
     def run(self):
         try:
-            from ..toolsdl import fetch_tools, ensure_tools, upgrade_tools
+            from ..toolsdl import fetch_tools, ensure_tools
             if self.mode == "ensure":
                 res = ensure_tools(on_progress=self.progress.emit)
-            elif self.mode == "upgrade":
-                res = upgrade_tools(on_progress=self.progress.emit, checks=self.checks)
             else:
                 res = fetch_tools(adb=True, scrcpy=True, force=self.force,
                                   on_progress=self.progress.emit,
@@ -678,24 +675,6 @@ def _upgrade_check_worker():
             return not blocker, check() or "", blocker
         except Exception:
             return False, "", ""
-
-    return FunctionThread(work)
-
-
-def _tools_check_worker():
-    """Compare adb and scrcpy with the newest published versions; ``done``
-    carries ``(checks, result)``: ``toolsdl.check_updates()``'s answer and
-    what an upgrade reports for it when it has nothing to download.  *result*
-    is None when adb or scrcpy is outdated: the upgrade replaces it, which
-    stops the adb server (see ``MainWindow._run_tools_task``)."""
-
-    def work():
-        from ..toolsdl import check_updates, upgrade_tools
-
-        checks = check_updates()
-        outdated = any(tool.get("supported") and tool.get("upgrade") is True
-                       for tool in checks.values())
-        return checks, (None if outdated else upgrade_tools(checks=checks))
 
     return FunctionThread(work)
 
@@ -925,6 +904,14 @@ class MainWindow(QMainWindow):
         # the ribbon 🔄 Upgrade button, never automatically.
         if settings_mod.get("auto_update"):
             QTimer.singleShot(2500, self._quiet_update_check)
+        # adb and scrcpy keep to their newest releases by themselves, inside
+        # another program's window too: due once a day, looked at every hour
+        # (see toolsdl.auto_update; it never stops the adb server).
+        self._tools_timer = QTimer(self)
+        self._tools_timer.setInterval(self._TOOLS_LOOK_MS)
+        self._tools_timer.timeout.connect(self._auto_update_tools)
+        self._tools_timer.start()
+        QTimer.singleShot(self._TOOLS_FIRST_LOOK_MS, self._auto_update_tools)
 
     # ---- menu bar (basic actions: sessions, save files, tools, help) ----
     # Menu glyph -> (vector icon, tone); anything unmapped keeps its glyph.
@@ -997,6 +984,8 @@ class MainWindow(QMainWindow):
         m_tools = mb.addMenu("&Tools")
         m_tools.addAction(ico("⬆"), "Check for updates / Upgrade",
                           self.upgrade_tools_gui)
+        m_tools.addAction(icons.icon("download", "blue"), "adb & scrcpy (versions, updates)…",
+                          self.open_tools_window)
         m_tools.addAction(ico("⚙"), "Settings…", self.show_settings)
 
         m_help = mb.addMenu("&Help")
@@ -1141,6 +1130,8 @@ class MainWindow(QMainWindow):
         smenu.addSeparator()
         smenu.addAction(theme.emoji_icon("🔄"), "Restart local ADB server",
                         self.restart_adb_server)
+        smenu.addAction(icons.icon("download", "blue"), "adb & scrcpy (versions, updates)…",
+                        self.open_tools_window)
         srv_btn.setMenu(smenu)
         self._srv_btn = srv_btn
 
@@ -1151,15 +1142,8 @@ class MainWindow(QMainWindow):
         )
         m_upg = QMenu(self.btn_upgrade)
         m_upg.addAction(icons.icon("refresh", "green"), "Check for updates…", self.upgrade_tools_gui)
-        m_upg.addAction(
-            icons.icon("download", "blue"),
-            "Download and reinstall ADB and scrcpy…",
-            lambda: self._run_tools(
-                "fetch",
-                "Reinstalling ADB and scrcpy…",
-                force=True,
-            ),
-        )
+        m_upg.addAction(icons.icon("download", "blue"), "adb & scrcpy (versions, updates)…",
+                        self.open_tools_window)
         m_upg.addSeparator()
         m_upg.addAction(icons.icon("video", "red"), "Open host webcam", self.open_webcam_tab)
         m_upg.addAction(
@@ -1268,6 +1252,9 @@ class MainWindow(QMainWindow):
         self.live_list = QListWidget()
         self.live_list.setTextElideMode(Qt.ElideRight)
         self.live_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # name, and under it the serial and state (a narrow sidebar cut the
+        # serial off a one-line row)
+        self.live_list.setItemDelegate(make_two_line_delegate(self.live_list))
         # Sized to its rows so "Saved targets" starts right below instead of
         # after a large empty gap.
         self.live_list.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -1284,6 +1271,7 @@ class MainWindow(QMainWindow):
 
         self._saved_card, saved_box = card("Saved targets", "bookmark", "blue")
         self.session_list = QListWidget()
+        self.session_list.setItemDelegate(make_two_line_delegate(self.session_list))
         self.session_list.itemDoubleClicked.connect(lambda _: self.open_selected())
         self.session_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.session_list.customContextMenuRequested.connect(self._session_menu)
@@ -1632,7 +1620,8 @@ class MainWindow(QMainWindow):
         for dev in self._cached_devices:
             serial = dev["serial"]
             label = dev["label"]
-            item = QListWidgetItem(f"🔄  {label}  ·  verifying…")
+            item = QListWidgetItem(f"🔄  {label}")
+            item.setData(SECOND_LINE, f"{serial}  ·  verifying…")
             # Do not let a stale item launch a second `adb start-server` while
             # the startup worker already owns the daemon.  It becomes a normal
             # live, connectable item as soon as ADB confirms it.
@@ -1898,12 +1887,13 @@ class MainWindow(QMainWindow):
             self._seen_serials = current_serials
 
         for d in devices:
-            # Keep the clickable label readable in a narrow sidebar.  The
-            # serial is still one hover away and retained in UserRole for the
-            # exact session connection; the status dot is the row icon, drawn
-            # in the theme's colour each time (a colour fixed here outlived a
-            # theme switch).
-            it = QListWidgetItem(f"{d.label or d.model or 'device'}  ·  {d.state}")
+            # The name, and under it the serial and state (a line of its own,
+            # so a narrow sidebar never cuts the serial off); the serial in
+            # UserRole is the exact session connection.  The status dot is the
+            # row icon, drawn in the theme's colour each time (a colour fixed
+            # here outlived a theme switch).
+            it = QListWidgetItem(d.label or d.model or "device")
+            it.setData(SECOND_LINE, f"{d.serial}  ·  {d.state}")
             it.setIcon(icons.icon("dot", "ok" if d.is_online else "warn"))
             it.setData(Qt.UserRole, d.serial)
             it.setToolTip(f"{d.label or d.model or 'device'}\n{d.serial}\nState: {d.state}")
@@ -1957,10 +1947,12 @@ class MainWindow(QMainWindow):
             glyph, tone = self._TYPE_ICON.get(t, self._TYPE_ICON["usb"])
             tgt = _target_address(s)
             name = s.get("name") or tgt
-            # auto-named targets ARE their address/serial — showing
-            # "192.168.1.7:5555 · 192.168.1.7:5555" repeated the name twice
-            label = f"  {name}" if name == tgt else f"  {name}   ·  {tgt}"
-            it = QListWidgetItem(label)
+            # The name, and under it where it points: the serial of a USB
+            # target, host:port of a network one (a line of its own, so a
+            # narrow sidebar never cuts it off).
+            it = QListWidgetItem(name)
+            it.setData(SECOND_LINE, f"{tgt} (USB)" if t == "usb" else tgt)
+            it.setToolTip(f"{name}\n{tgt}")
             it.setIcon(icons.icon(glyph, tone))
             it.setData(Qt.UserRole, s.get("name"))
             self.session_list.addItem(it)
@@ -1981,7 +1973,8 @@ class MainWindow(QMainWindow):
         text = (text or "").lower()
         for i in range(self.session_list.count()):
             it = self.session_list.item(i)
-            it.setHidden(bool(text) and text not in it.text().lower())
+            shown = f"{it.text()}\n{it.data(SECOND_LINE) or ''}".lower()  # a serial finds it too
+            it.setHidden(bool(text) and text not in shown)
 
     def _quick_enter(self):
         for i in range(self.session_list.count()):
@@ -3043,7 +3036,7 @@ class MainWindow(QMainWindow):
             self._log("[WARNING] An update is already running.")
             return
         if any(thread_running(getattr(self, name, None))
-               for name in ("_dl", "_upd_chk", "_tools_chk")):
+               for name in ("_dl", "_upd_chk")):
             self._log("[WARNING] A tool task is already running.")
             return
         if self._server_task_running():
@@ -3077,7 +3070,31 @@ class MainWindow(QMainWindow):
             self._log(
                 f"[OK] TurboADB {self._version} is the latest — now checking "
                 f"adb/scrcpy…")
-        self._upgrade_tools_only()
+        # adb and scrcpy: the adb & scrcpy window checks them now and updates
+        # what is outdated, with its progress and any error under each tool
+        self.open_tools_window(update=True)
+
+    def open_tools_window(self, update: bool = False):
+        """The "adb & scrcpy" window (gui/tools_window.py): one per window,
+        brought to the front when open.  *update*: check now and update what
+        is outdated (Check for updates)."""
+        from .tools_window import ToolsWindow
+
+        win = getattr(self, "_tools_window", None)
+        try:
+            if win is not None:
+                win.isVisible()  # still there?
+        except RuntimeError:
+            win = None
+        if win is None:
+            win = ToolsWindow(self, log=self._log)
+            self._tools_window = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        if update:
+            win.refresh(check=True, then_update=True)
+        return win
 
     def _newer_release_line(self, latest, blocker="") -> str:
         """The log line about a newer TurboADB, with how to get it: the
@@ -3096,11 +3113,13 @@ class MainWindow(QMainWindow):
         return dialog
 
     def _start_tools_task(self, mode, text, title, on_done, *, force=False,
-                          show_stage=False, checks=None) -> bool:
-        """Run one adb/scrcpy download or upgrade with a progress dialog.
-        *checks*: for an upgrade, what the check before it found."""
-        # (the check before an upgrade shows its progress in self._dlg as well)
-        if thread_running(getattr(self, "_dl", None)) or getattr(self, "_checking_tools", False):
+                          show_stage=False) -> bool:
+        """Run one adb/scrcpy install (a first one, or a reinstall through
+        winget) with a progress dialog.  It may stop the adb server (winget's
+        copy is replaced in place), so the device tabs on it pause meanwhile.
+        Updates are the adb & scrcpy window's (gui/tools_window.py): they
+        never stop the server."""
+        if thread_running(getattr(self, "_dl", None)):
             self._log("[WARNING] A tool task is already running.")
             return False
         if self._server_task_running():
@@ -3112,7 +3131,6 @@ class MainWindow(QMainWindow):
         # server and re-lock adb.exe in the middle of the replace.
         self._timer.stop()
         thread = _ToolsDownloadThread(mode=mode, force=force)
-        thread.checks = checks
         self._dl = thread
         thread.progress.connect(self._dlg.setValue)
         if show_stage:
@@ -3165,118 +3183,6 @@ class MainWindow(QMainWindow):
         self._tabs_awaiting_adb.extend(held)
         self._begin_adb_startup()  # unless one is under way already, which reports too
 
-    # The progress dialog of the adb and scrcpy check and upgrade: text, title.
-    _UPGRADE_DIALOG = (
-        "Checking for newer adb / scrcpy…\nDownloads only if an update is available.",
-        "TurboADB — upgrade",
-    )
-
-    def _upgrade_tools_only(self):
-        """Check adb and scrcpy, then upgrade what is outdated.
-
-        The check comes first and leaves the device tabs alone.  An upgrade
-        stops this PC's adb server to replace adb, so the tabs on it pause
-        for one (:meth:`_run_tools_task`); paused for the check as well, an
-        answer of "up to date" cost every tab its Android shell, and whatever
-        ran in it."""
-        if any(thread_running(getattr(self, name, None)) for name in ("_dl", "_tools_chk")):
-            self._log("[WARNING] A tool task is already running.")
-            return
-        self._log("Checking for adb/scrcpy updates…")
-        self._dlg = self._tools_dialog(*self._UPGRADE_DIALOG)
-        # A tool task until its answer is in: a download started meanwhile
-        # took the dialog over, and the check then closed the download's.
-        self._checking_tools = True
-        self._tools_chk = _tools_check_worker()
-        self._tools_chk.done.connect(self._upgrade_after_toolscheck)
-        self._tools_chk.fail.connect(self._tools_check_failed)
-        self._tools_chk.start()
-
-    def _upgrade_after_toolscheck(self, found):
-        """What the adb and scrcpy check found (see _tools_check_worker)."""
-        checks, result = found
-        self._checking_tools = False
-        _discard_dialog(getattr(self, "_dlg", None))
-        self._dlg = None
-        if result is not None:
-            self._upgrade_done(result)  # nothing is replaced: no server stops
-        else:
-            self._start_tools_task("upgrade", *self._UPGRADE_DIALOG, self._upgrade_done,
-                                   checks=checks)
-
-    def _tools_check_failed(self, message):
-        self._checking_tools = False
-        _discard_dialog(getattr(self, "_dlg", None))
-        self._dlg = None
-        self._log(f"[WARNING] Could not check adb / scrcpy for updates: {message}")
-
-    def _upgrade_done(self, res):
-        _discard_dialog(getattr(self, "_dlg", None))
-        self._dlg = None
-        self._start_poll_timer()              # resume the fallback device poll
-        checks = res.get("checks") or {}
-        # the tools TurboADB downloads on this machine (toolsdl.check_updates)
-        managed = [tool for tool in ("adb", "scrcpy")
-                   if (checks.get(tool) or {}).get("supported", True)]
-        for tool in ("adb", "scrcpy"):
-            c = checks.get(tool) or {}
-            if c and tool in managed:
-                self.log_panel.append(
-                    f"[OK] {tool}: installed {c.get('installed')} · "
-                    f"latest {c.get('latest')}")
-            elif c:
-                # the system's own: none is downloaded here, so none is "installed"
-                self.log_panel.append(
-                    f"[INFO] {tool}: the system's ({c.get('system') or 'none found'}) · "
-                    f"latest {c.get('latest')}")
-        unknown = res.get("unknown") or []
-        if res.get("up_to_date") and not managed:
-            # Neither is downloaded for this machine (no adb build for it, and
-            # scrcpy's is for Windows): nothing was compared, and a download
-            # offered here could only fail, with the device tabs paused for it.
-            self._log("[INFO] TurboADB downloads neither adb nor scrcpy for this machine — "
-                      "update them with the system's package manager.")
-            return
-        if res.get("up_to_date"):
-            self._log("[OK] adb & scrcpy match latest upstream versions.")
-            versions = " · ".join(
-                f"{label} {(checks.get(tool) or {}).get('latest')}"
-                for tool, label in (("adb", "ADB"), ("scrcpy", "Scrcpy"))
-                if (checks.get(tool) or {}).get("latest")
-            )
-            ans = QMessageBox.question(
-                self, "ADB & Scrcpy Up To Date",
-                "ADB and Scrcpy match the latest upstream versions"
-                + (f" ({versions})" if versions else "") + ".\n\n"
-                "Would you like to reinstall them now?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-            if ans == QMessageBox.Yes:
-                self._run_tools("fetch", "Reinstalling ADB and scrcpy…", force=True)
-            return
-        elif unknown and not res.get("updated") and not res.get("errors"):
-            # a FAILED check used to be reported as "already up to date"
-            msg = ("Couldn't check " + " / ".join(unknown) + " for updates "
-                   "(no network, or the version source is rate-limiting). "
-                   "Nothing was changed — try again in a while.")
-            self._log(f"[WARNING] {msg}")
-            QMessageBox.warning(self, "Update check failed", msg)
-        for tool, path in (res.get("updated") or {}).items():
-            self._log(f"[OK] updated {tool} → {path}")
-        for tool, err in (res.get("errors") or {}).items():
-            self._log(f"[WARNING] {tool}: {err}")
-        if res.get("updated"):
-            QMessageBox.information(self, "Updated",
-                                    "Updated: " + ", ".join(res["updated"].keys()))
-            # a custom adb path overrides the managed download — say so
-            custom = (os.environ.get("TURBOADB_ADB")
-                      or (settings_mod.get("adb_path") or "").strip())
-            if "adb" in res["updated"] and custom:
-                self._log(
-                    f"[WARNING] a custom adb path is set ({custom}) and takes "
-                    f"precedence over the freshly downloaded adb — clear it in "
-                    f"Settings → Tools (or unset TURBOADB_ADB) to use the update.")
-        self._begin_adb_startup()
-
     def _run_tools(self, mode, label, force=False):
         if self._start_tools_task(
             mode,
@@ -3317,6 +3223,49 @@ class MainWindow(QMainWindow):
                                 "Could not download the tools. Check your network, "
                                 "or install them manually (see Help).")
         self._begin_adb_startup()
+
+    # The automatic adb / scrcpy update: first looked at once the window has
+    # settled, then every hour (it runs when a day has passed since the last).
+    _TOOLS_FIRST_LOOK_MS = 8000
+    _TOOLS_LOOK_MS = 3600 * 1000
+
+    def _auto_update_tools(self, force: bool = False):
+        """Bring adb and scrcpy to their newest releases when it is due
+        (``toolsdl.auto_update``), on a worker thread.  The adb server keeps
+        running, so the device tabs carry on; new screens use the new scrcpy
+        at once, and the server runs the new adb from its next start."""
+        if getattr(self, "_closing", False):
+            return
+        window = self.__dict__.get("_tools_window")
+        try:
+            busy_window = window is not None and window.updating
+        except RuntimeError:
+            busy_window = False
+        if busy_window or any(
+                thread_running(getattr(self, name, None))
+                for name in ("_tools_auto", "_dl", "_upd_run")):
+            return
+
+        def work():
+            from ..toolsdl import auto_update
+
+            return auto_update(force=force)
+
+        self._tools_auto = FunctionThread(work)
+        self._tools_auto.done.connect(self._on_auto_update_tools)
+        self._tools_auto.start()
+
+    def _on_auto_update_tools(self, res):
+        from ..toolsdl import describe_update
+
+        results = (res or {}).get("results") or {}
+        for result in results.values():
+            level, text = describe_update(result)
+            if level:
+                self._log(f"[{level}] {text}")
+        if (results.get("adb") or {}).get("updated"):
+            self._log("[INFO] the adb server keeps running on its adb until its next start; "
+                      "every new adb command uses the new one")
 
     def _quiet_update_check(self):
         self._upd_quiet = _update_check_worker(cached=True)  # daily cache

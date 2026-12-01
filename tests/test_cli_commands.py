@@ -10,6 +10,8 @@ import turboadb.cli as cli
 from turboadb.config import ADBConfig
 from turboadb.exceptions import ADBCommandError
 
+from fakescrcpy import started_session
+
 
 class FakeDev:
     """Records every method call; ``returns`` sets a method's return value (or a
@@ -120,9 +122,10 @@ def test_json_for_pair_disconnect_restart_server_and_scrcpy(run):
     rc, out, _ = run(["restart-server", "--json"], FakeDev(restart_server=restarted))
     assert rc == 0 and json.loads(out) == {"ok": True, "result": "restarted"}
 
-    dev = FakeDev(mirror=types.SimpleNamespace(pid=7, wait=lambda: 0))
+    dev = FakeDev(mirror=started_session(7))
     rc, out, _ = run(["--json", "scrcpy"], dev)
-    assert rc == 0 and json.loads(out) == {"ok": True, "result": {"pid": 7}}
+    doc = json.loads(out)  # one line: started (6.6.0: once it really has)
+    assert rc == 0 and doc["ok"] and doc["event"] == "started" and doc["result"] == {"pid": 7}
 
 
 def test_json_full_reports_are_one_object(run, tmp_path):
@@ -452,7 +455,7 @@ def test_displays_and_scrcpy_options(run):
     rc, out, _ = run(["displays"], FakeDev(list_displays=[{"id": 2, "size": "1920x720", "name": "Cluster"}]))
     assert rc == 0 and "1920x720" in out and "Cluster" in out
 
-    dev = FakeDev(mirror=types.SimpleNamespace(pid=7, wait=lambda: 0))
+    dev = FakeDev(mirror=started_session(7))
     rc, _, _ = run(["scrcpy", "--compat", "--display-id", "2", "--log", "s.log",
                     "--video-codec", "h264", "--keyboard", "uhid", "--no-stay-awake"], dev)
     (opts,), kwargs = dev.called("mirror")[0]
@@ -614,7 +617,7 @@ def test_auto_fetch_honours_an_explicit_scrcpy_path(run, monkeypatch, tmp_path):
     monkeypatch.setattr(toolsdl, "ensure_tools", lambda **kw: fetched.append(kw))
     monkeypatch.setattr(cli, "adb_available", lambda *a, **k: True)
     monkeypatch.setattr(cli, "scrcpy_available", lambda explicit=None: asked.append(explicit) or True)
-    dev = FakeDev(mirror=types.SimpleNamespace(pid=1, wait=lambda: 0))
+    dev = FakeDev(mirror=started_session(1))
     scrcpy = tmp_path / "scrcpy.exe"  # an explicit path must name a real file
     scrcpy.write_text("")
     assert run(["--scrcpy-path", str(scrcpy), "scrcpy"], dev)[0] == 0

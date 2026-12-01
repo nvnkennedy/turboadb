@@ -133,7 +133,7 @@ class ADBConfig:
     adb_server_host: Optional[str] = None
     adb_server_port: int = 5037
 
-    # --- tool locations (auto-detected on PATH / SDK / bundled if unset) ---
+    # --- tool locations (unset: TurboADB's newest copy, see tools.find_adb) ---
     adb_path: Optional[str] = None
     scrcpy_path: Optional[str] = None
 
@@ -244,6 +244,10 @@ class ScrcpyOptions:
     audio_buffer: Optional[int] = None  # capture buffer latency in milliseconds
     audio_output_buffer: Optional[int] = None  # local playback buffer in milliseconds
     audio_dup: bool = False  # keep audio playing on device (playback source only)
+    require_audio: bool = False  # --require-audio: fail instead of going on without audio
+    no_audio_playback: bool = False  # --no-audio-playback: capture, but play nothing on the PC
+    no_video: bool = False  # --no-video: audio only
+    no_window: bool = False  # --no-window: no scrcpy window at all
     no_control: bool = False  # --no-control (view only)
     keyboard_mode: Optional[str] = None  # --keyboard sdk|uhid|aoa — "uhid" is a
     # virtual HARDWARE keyboard, which types
@@ -306,25 +310,35 @@ class ScrcpyOptions:
             args += ["--window-x", str(self.window_x)]
         if self.window_y is not None:
             args += ["--window-y", str(self.window_y)]
+        if self.no_video:
+            args += ["--no-video"]
+        if self.no_window:
+            args += ["--no-window"]
         if self.no_audio:
             args += ["--no-audio"]
         else:
+            # The automotive four first, in the order they are written
+            # (AUTOMOTIVE_AUDIO_ARGS), each in scrcpy's own "--name=value" form.
             if self.audio_source:
                 args += [f"--audio-source={self.audio_source}"]
-            if self.audio_codec:
-                args += ["--audio-codec", str(self.audio_codec)]
-            if self.audio_bit_rate:
-                args += ["--audio-bit-rate", str(self.audio_bit_rate)]
-            if self.audio_buffer is not None:
-                args += ["--audio-buffer", str(self.audio_buffer)]
-            if self.audio_output_buffer is not None:
-                args += ["--audio-output-buffer", str(self.audio_output_buffer)]
             # --audio-dup belongs to the playback source: on its own scrcpy
             # implies --audio-source=playback, but next to another chosen
             # source it refuses to start ("--audio-dup is specific to
             # --audio-source=playback"), so it is left out there.
             if self.audio_dup and self.audio_source in (None, "", "playback"):
                 args += ["--audio-dup"]
+            if self.require_audio:
+                args += ["--require-audio"]
+            if self.audio_buffer is not None:
+                args += [f"--audio-buffer={self.audio_buffer}"]
+            if self.audio_codec:
+                args += ["--audio-codec", str(self.audio_codec)]
+            if self.audio_bit_rate:
+                args += ["--audio-bit-rate", str(self.audio_bit_rate)]
+            if self.audio_output_buffer is not None:
+                args += ["--audio-output-buffer", str(self.audio_output_buffer)]
+            if self.no_audio_playback:
+                args += ["--no-audio-playback"]
         if self.no_control:
             args += ["--no-control"]
         if self.keyboard_mode:
@@ -337,3 +351,41 @@ class ScrcpyOptions:
             args += ["--no-playback"]
         args += list(self.extra_args or [])
         return args
+
+    def use_automotive_audio(self) -> "ScrcpyOptions":
+        """Make this session's audio the automotive playback audio, the
+        configuration confirmed on head units:
+
+            --audio-source=playback --audio-dup --require-audio --audio-buffer=50
+
+        Every other audio setting goes back to scrcpy's own default (codec,
+        bit rate, PC playback buffer), so nothing else changes what was
+        confirmed to work.  The CLI (``--automotive-audio``, ``turboadb
+        audio``), the GUI ("Car playback (automotive)") and
+        ``ADBHandler.capture_audio`` all come through here.  Returns self."""
+        self.no_audio = False
+        self.audio_source = "playback"
+        self.audio_dup = True
+        self.require_audio = True
+        self.audio_buffer = AUTOMOTIVE_AUDIO_BUFFER_MS
+        self.audio_codec = None
+        self.audio_bit_rate = None
+        self.audio_output_buffer = None
+        return self
+
+    @property
+    def automotive_audio(self) -> bool:
+        """Whether this session's audio is the automotive playback audio."""
+        return (not self.no_audio and self.audio_source == "playback" and self.audio_dup
+                and self.require_audio and self.audio_buffer == AUTOMOTIVE_AUDIO_BUFFER_MS)
+
+
+# The automotive playback audio (see ScrcpyOptions.use_automotive_audio): what
+# scrcpy is given, exactly as confirmed on the head units.
+AUTOMOTIVE_AUDIO_BUFFER_MS = 50
+AUTOMOTIVE_AUDIO_ARGS = (
+    "--audio-source=playback",
+    "--audio-dup",
+    "--require-audio",
+    f"--audio-buffer={AUTOMOTIVE_AUDIO_BUFFER_MS}",
+)

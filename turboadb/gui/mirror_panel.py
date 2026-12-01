@@ -46,8 +46,9 @@ from PyQt5.QtWidgets import (
 from ..config import ScrcpyOptions
 from ..exceptions import ADBNotFoundError
 from ..results import OperationResult
-from ..scrcpy import is_remote_session
+from ..scrcpy import AUDIO_FAILURES, is_remote_session, scrcpy_failure
 from . import settings as settings_mod
+from .settings import AUTOMOTIVE_AUDIO_LABEL, AUTOMOTIVE_AUDIO_SOURCE, AUTOMOTIVE_AUDIO_TIP
 from .device_commands import DeviceCommandDispatcher, command_error, input_display
 from .fileutil import download_dir, saved_dialog
 from .flowlayout import ToolbarFlowLayout
@@ -2949,6 +2950,9 @@ class MirrorPanel(QWidget):
         self.cmb_audio_source = QComboBox()
         self.cmb_audio_source.addItem("Whole device output (mutes device)", "output")
         self.cmb_audio_source.addItem("App playback (keeps device sound)", "playback")
+        self.cmb_audio_source.addItem(AUTOMOTIVE_AUDIO_LABEL, AUTOMOTIVE_AUDIO_SOURCE)
+        self.cmb_audio_source.setItemData(
+            self.cmb_audio_source.count() - 1, AUTOMOTIVE_AUDIO_TIP, Qt.ToolTipRole)
         self.cmb_audio_source.addItem("Microphone", "mic")
         self.cmb_audio_source.addItem("Voice-call downlink", "voice-call-downlink")
         self.cmb_audio_source.addItem("Voice performance / karaoke", "voice-performance")
@@ -2966,7 +2970,8 @@ class MirrorPanel(QWidget):
         self._track_option("compat", self.act_compat)
         self.act_compat.toggled.connect(self._on_compat_toggled)
         v.addWidget(self.act_compat)
-        hint("scrcpy's own defaults, with H.264 and no audio — what head units run best with")
+        hint("scrcpy's own defaults, with H.264 and no audio except Car playback (automotive) — "
+             "what head units run best with")
         self.act_soft = QCheckBox("Software rendering")
         self.act_soft.setChecked(opt["soft"])
         self._track_option("soft", self.act_soft)
@@ -3601,6 +3606,7 @@ class MirrorPanel(QWidget):
 
     def _save_audio_options(self, *_args) -> None:
         """Persist sound controls without touching unrelated workspace settings."""
+        self._audio_refused = None  # other audio options: worth another try
         try:
             settings_mod.update(
                 {
@@ -3611,20 +3617,35 @@ class MirrorPanel(QWidget):
         except Exception:
             pass
 
-    def _apply_audio_options(self, opts: ScrcpyOptions, *, allow_audio=True) -> ScrcpyOptions:
-        """Attach the persisted audio profile to one scrcpy session."""
-        compat = bool(self._opt["compat"])
+    def _apply_audio_options(self, opts: ScrcpyOptions, *, allow_audio=True,
+                             compat=None) -> ScrcpyOptions:
+        """Attach the persisted audio profile to one scrcpy session.
+
+        Compatibility mode (*compat*, else the Options setting) leaves audio
+        off, except "Car playback (automotive)": that is
+        ``ScrcpyOptions.use_automotive_audio`` exactly, the configuration
+        confirmed on the head units, the same one ``turboadb scrcpy
+        --automotive-audio`` and ``turboadb audio`` use.  A device that
+        refused audio at this panel's last start (see
+        :meth:`_retry_or_show_scrcpy_failure`) gets none until the audio
+        options change."""
+        if compat is None:
+            compat = bool(self._opt["compat"])
+        source = str(self._audio_value("cmb_audio_source", "output"))
+        car = source == AUTOMOTIVE_AUDIO_SOURCE
         enabled = (
             allow_audio
             and self._audio_enabled()
-            and not compat
+            and (car or not compat)
             and not getattr(opts, "no_audio", False)
+            and not self.__dict__.get("_audio_refused")
         )
         opts.no_audio = not enabled
         if not enabled:
             return opts
+        if car:
+            return opts.use_automotive_audio()
         saved = settings_mod.load()
-        source = str(self._audio_value("cmb_audio_source", "output"))
         opts.audio_source = source
         opts.audio_codec = str(saved.get("scrcpy_audio_codec", "opus"))
         opts.audio_bit_rate = str(saved.get("scrcpy_audio_bit_rate", "128K"))
@@ -5155,7 +5176,8 @@ class MirrorPanel(QWidget):
         )
         # Camera mirroring is a video-source operation; screen mirroring and
         # recordings use the complete user-selected audio profile.
-        self._apply_audio_options(opts, allow_audio=not bool(camera) and not self._fixed_display)
+        self._apply_audio_options(opts, allow_audio=not bool(camera) and not self._fixed_display,
+                                  compat=compat)
         self._tune(opts, native=self._runs_like_native(compat, display_id))
         if compat:
             self._limit_bit_rate(opts, _HEAD_UNIT_BIT_RATE)
@@ -5604,6 +5626,20 @@ class MirrorPanel(QWidget):
         """
         tail = " ".join(str(error or "").splitlines()[-2:])[:200] or "no output from scrcpy"
         opts = self._launch_opts  # the options of the start that failed
+        if opts is not None and not opts.no_audio and not self.__dict__.get("_audio_refused"):
+            failure = scrcpy_failure(str(error or ""))
+            if failure["kind"] in AUDIO_FAILURES:
+                # The device gives no audio of that source (car playback
+                # needs Android 13, say): with --require-audio scrcpy ends.
+                # The screen is what this panel is for, so it starts again
+                # without audio, said once, and not counted as a retry.
+                self._audio_refused = failure["error"] or "audio failed"
+                self.log.emit(
+                    f"[WARNING] scrcpy: no audio from this device ({self._audio_refused}); "
+                    "starting the screen without audio")
+                self.status.setText("Starting the screen without audio…")
+                self._schedule_retry(300, self._retry_start)
+                return
         renderer_failed = (
             not self._avoid_opengl
             and opts is not None

@@ -305,11 +305,24 @@ class SettingsDialog(QDialog):
     def _page_tools(self):
         w = QWidget()
         f = _form(w)
+        # adb and scrcpy: which copies run, their releases, updates: the
+        # "adb & scrcpy" window (gui/tools_window.py), the one place for it
+        self.btn_tools_window = QPushButton("adb & scrcpy (versions, updates)…")
+        self.btn_tools_window.setIcon(icon("download", "blue"))
+        self.btn_tools_window.clicked.connect(self._open_tools_window)
+        f.addRow("adb & scrcpy", self.btn_tools_window)
+        f.addRow(
+            "",
+            _hint(
+                "Which copies run, their releases and the newest ones, other copies on this PC, "
+                "and updates (also by themselves, once a day)."
+            ),
+        )
         self.adb_path = QLineEdit(self.cfg.get("adb_path", ""))
         self.scrcpy_path = QLineEdit(self.cfg.get("scrcpy_path", ""))
         self.ffmpeg_path = QLineEdit(self.cfg.get("ffmpeg_path", ""))
-        self.adb_path.setPlaceholderText("blank = auto-detect / bundled")
-        self.scrcpy_path.setPlaceholderText("blank = auto-detect / bundled")
+        self.adb_path.setPlaceholderText("blank = TurboADB's newest copy (kept up to date)")
+        self.scrcpy_path.setPlaceholderText("blank = TurboADB's newest copy (kept up to date)")
         self.ffmpeg_path.setPlaceholderText("blank = download once / use PATH (Webcam tab)")
         f.addRow("adb path", _browse_row(self.adb_path, self))
         f.addRow("scrcpy path", _browse_row(self.scrcpy_path, self))
@@ -317,11 +330,21 @@ class SettingsDialog(QDialog):
         f.addRow(
             "",
             _hint(
-                "Leave blank to let TurboADB find or download each tool. "
-                "ffmpeg powers the Webcam tab."
+                "Leave blank to let TurboADB find, download and update each tool. A path set "
+                "here is used as it is and never updated. ffmpeg powers the Webcam tab."
             ),
         )
         return w
+
+    def _open_tools_window(self) -> None:
+        opener = getattr(self.parent(), "open_tools_window", None)
+        if callable(opener):
+            opener()
+            return
+        from .tools_window import ToolsWindow
+
+        self._tools_window = ToolsWindow(self)
+        self._tools_window.show()
 
     def _page_scrcpy(self):
         w = QWidget()
@@ -367,6 +390,10 @@ class SettingsDialog(QDialog):
         self.audio_source = QComboBox()
         self.audio_source.addItem("Whole device output (device audio mutes)", "output")
         self.audio_source.addItem("App playback (device keeps playing)", "playback")
+        self.audio_source.addItem(settings_mod.AUTOMOTIVE_AUDIO_LABEL,
+                                  settings_mod.AUTOMOTIVE_AUDIO_SOURCE)
+        self.audio_source.setItemData(self.audio_source.count() - 1,
+                                      settings_mod.AUTOMOTIVE_AUDIO_TIP, Qt.ToolTipRole)
         self.audio_source.addItem("Microphone", "mic")
         self.audio_source.addItem("Voice-call downlink", "voice-call-downlink")
         self.audio_source.addItem("Voice performance / karaoke", "voice-performance")
@@ -401,7 +428,9 @@ class SettingsDialog(QDialog):
         f.addRow("Audio latency", self.audio_buffer)
         f.addRow("PC playback buffer", self.audio_output_buffer)
         f.addRow("", self.audio_dup)
-        f.addRow("", _hint("Audio needs Android 11+ and a compatible capture policy. Playback mode is required to keep sound on the device."))
+        f.addRow("", _hint("Audio needs Android 11+ and a compatible capture policy. Playback mode is required to keep sound on the device. "
+                           "Car playback (automotive) is the head units' configuration: playback, kept on the car, 50 ms; "
+                           "it stays on in Compatibility mode and leaves codec, bit rate and buffers to scrcpy."))
         return w
 
     @staticmethod

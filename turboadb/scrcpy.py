@@ -14,10 +14,14 @@ import threading
 import time
 from typing import Optional
 
+import logging
+
 from .config import ScrcpyOptions, adb_server_address, parse_host_port
 from .proctree import CONSOLE_LOCK
-from .tools import find_scrcpy, NO_WINDOW, DEFAULT_ADB_SERVER_PORT
+from .tools import find_scrcpy, tool_version, NO_WINDOW, DEFAULT_ADB_SERVER_PORT
 from .exceptions import ScrcpyError
+
+_log = logging.getLogger(__name__)
 
 # A bounded port range for video tunnels to a REMOTE adb server. A single forced
 # port made concurrent device tabs race for 27184; scrcpy can safely choose the
@@ -415,11 +419,148 @@ def stop_all(timeout: float = 5.0) -> int:
     return len(stopped)
 
 
+# --------------------------------------------------------------------------- #
+# What scrcpy said: did it start, and if not, why
+# --------------------------------------------------------------------------- #
+# scrcpy's server prints this once it runs on the device ("[server] INFO:
+# Device: [Acme] Head Unit (Android 14)"): the device was reached.
+SCRCPY_CONNECTED = "[server] INFO: Device:"
+_DEVICE_LINE = re.compile(r"\[server\] INFO: Device:\s*(.+)")
+# The beginning TurboADB writes to every session log (see launch_scrcpy), and
+# the line that ends it; scrcpy's own output follows.
+LOG_HEADER = "TurboADB launched scrcpy as:"
+LOG_HEADER_END = "\n" + "-" * 60 + "\n"
+
+# Why scrcpy did not start, or stopped: (kind, pattern), the first kind with a
+# matching line wins.  The audio kinds come first: with --require-audio scrcpy
+# ends on them, and its last line is then only "Demuxer 'audio' …".
+_FAILURES = (
+    ("audio-unsupported", re.compile(
+        r"Audio disabled:[^\n]*|audio playback capture source not supported[^\n]*"
+        r"|Demuxer 'audio': stream explicitly disabled by the device", re.I)),
+    ("audio-capture", re.compile(
+        r"Failed to start audio capture(?!, retrying)[^\n]*|Could not capture audio playback[^\n]*"
+        r"|Audio capture error[^\n]*|Audio (?:encoding|recording) error[^\n]*"
+        r"|Cannot create AudioRecord[^\n]*|Could not create (?:default )?audio encoder[^\n]*"
+        r"|Demuxer 'audio': stream (?:configuration error on the device|disabled due to[^\n]*)"
+        r"|Audio stream error[^\n]*", re.I)),
+    ("unauthorized", re.compile(r"Device is unauthorized[^\n]*|unauthorized", re.I)),
+    ("no-device", re.compile(
+        r"Could not find (?:any )?ADB device[^\n]*|Device could not be connected[^\n]*"
+        r"|no devices/emulators found|device '[^']*' not found|Could not find USB device[^\n]*",
+        re.I)),
+    ("disconnected", re.compile(r"Device disconnected[^\n]*", re.I)),
+    ("adb", re.compile(
+        r"Could not start adb server|Could not execute \"adb[^\n]*|adb server version[^\n]*"
+        r"|adb: [^\n]*", re.I)),
+    ("options", re.compile(
+        r"Unknown option[^\n]*|unrecognized option[^\n]*|Could not parse[^\n]*"
+        r"|is specific to[^\n]*|requires a[^\n]*stream[^\n]*|not supported if[^\n]*", re.I)),
+    ("record", re.compile(
+        r"Recording failed[^\n]*|Failed to open output file[^\n]*|Recorder error"
+        r"|Could not record (?:audio|last) packet"
+        r"|Recording stopped before headers were processed|Could not open output file[^\n]*",
+        re.I)),
+    ("server", re.compile(
+        r"Server connection failed|Could not connect to[^\n]*|Could not (?:forward|listen on)[^\n]*",
+        re.I)),
+)
+_LEVEL_PREFIX = re.compile(r"^(?:\[server\]\s*)?(?:VERBOSE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL):\s*")
+# Kinds that are about the audio: `turboadb audio` / `scrcpy` exit with 4.
+AUDIO_FAILURES = ("audio-unsupported", "audio-capture")
+
+
+def scrcpy_output(log_text: str) -> str:
+    """scrcpy's own output from a session log, without TurboADB's header."""
+    text = str(log_text or "")
+    if text.startswith(LOG_HEADER):
+        _header, found, output = text.partition(LOG_HEADER_END)
+        if found:
+            return output
+    return text
+
+
+def scrcpy_failure(text: str) -> dict:
+    """Why scrcpy failed, from what it printed: ``{"kind", "error"}``.
+
+    *kind* is ``"audio-unsupported"`` (the device gives no audio of that
+    source: playback capture needs Android 13, audio Android 11),
+    ``"audio-capture"`` (capturing or encoding failed), ``"unauthorized"``,
+    ``"no-device"``, ``"disconnected"``, ``"adb"``, ``"options"`` (scrcpy
+    refused its options), ``"server"`` or ``""``.  *error* is scrcpy's own
+    line that says it, without its level prefix, or else its last error line
+    (else its last line)."""
+    output = scrcpy_output(text)
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for kind, pattern in _FAILURES:
+        for line in lines:
+            if pattern.search(line):
+                return {"kind": kind, "error": _LEVEL_PREFIX.sub("", line)}
+    errors = [line for line in lines if re.match(r"^(?:\[server\]\s*)?(?:ERROR|FATAL)\b", line)]
+    last = (errors or lines or [""])[-1]
+    return {"kind": "", "error": _LEVEL_PREFIX.sub("", last)}
+
+
+class _LogFollower:
+    """Reads a session log as it grows, a whole line at a time."""
+
+    def __init__(self, path: Optional[str]):
+        self.path = path
+        self._pos = 0
+        self._rest = b""
+        self._in_header = True
+
+    def lines(self) -> list:
+        """The lines written since the last call (scrcpy's own: TurboADB's
+        header is skipped)."""
+        if not self.path:
+            return []
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(self._pos)
+                data = fh.read()
+                self._pos = fh.tell()
+        except OSError:
+            return []
+        if not data:
+            return []
+        data = self._rest + data
+        complete, sep, self._rest = data.rpartition(b"\n")
+        if not sep:
+            self._rest = data
+            return []
+        out = []
+        for raw in complete.split(b"\n"):
+            line = raw.decode("utf-8", "replace").rstrip("\r")
+            if self._in_header:
+                if line == "-" * 60:
+                    self._in_header = False
+                elif not line.startswith((LOG_HEADER, "  ")):
+                    self._in_header = False  # no header in this log
+                    out.append(line)
+                continue
+            out.append(line)
+        return out
+
+    def rest(self) -> list:
+        """The unfinished last line too (for the end of a session)."""
+        out = self.lines()
+        if self._rest:
+            out.append(self._rest.decode("utf-8", "replace").rstrip("\r"))
+            self._rest = b""
+        return out
+
+
 class ScrcpySession:
     """A running scrcpy process. Call :meth:`stop` to close the mirror window.
 
     :attr:`tunnel_host` is the address of the remote adb server scrcpy
-    tunnels the video from, or None when it uses this PC's own server."""
+    tunnels the video from, or None when it uses this PC's own server.
+
+    :attr:`scrcpy_path` / :attr:`scrcpy_version` name the executable that
+    was really started and the release it reports, :attr:`adb_path` /
+    :attr:`adb_version` the adb it was given, :attr:`command` the whole
+    command line."""
 
     def __init__(
         self,
@@ -434,6 +575,13 @@ class ScrcpySession:
         self.log_path = log_path
         self._logfh = logfh
         self.tunnel_host = tunnel_host
+        self.command: list = []
+        self.scrcpy_path: Optional[str] = None
+        self.scrcpy_version: Optional[str] = None
+        self.adb_path: Optional[str] = None
+        self.adb_version: Optional[str] = None
+        self.device: Optional[str] = None  # what scrcpy's server said the device is
+        self._follower = _LogFollower(log_path)
         with _LIVE_LOCK:
             # drop the ones that have since exited, so a long session that
             # starts many screens does not hold on to every finished process
@@ -449,6 +597,86 @@ class ScrcpySession:
                 return fh.read()
         except Exception:
             return ""
+
+    def new_lines(self) -> list:
+        """scrcpy's output lines written since the last call (needs a
+        session log: ``launch_scrcpy(log_path=...)`` or ``capture=True``)."""
+        lines = self._follower.lines()
+        for line in lines:
+            if self.device is None:
+                found = _DEVICE_LINE.search(line)
+                if found:
+                    self.device = found.group(1).strip()
+        return lines
+
+    def outcome(self, code: Optional[int] = None) -> dict:
+        """How the session ended, from its exit code and what scrcpy printed:
+        ``{"exit_code", "error", "kind", "output"}``."""
+        if code is None:
+            code = self._proc.poll()
+        output = scrcpy_output(self.read_log()).strip()
+        failure = scrcpy_failure(output)
+        error = failure["error"]
+        if code not in (0, None) and not error:
+            error = f"scrcpy exited with code {code} and printed nothing"
+        return {"exit_code": code, "error": error, "kind": failure["kind"], "output": output}
+
+    def wait_started(self, timeout: float = 30.0, settle: float = 1.5, *, on_line=None,
+                     cancel=None) -> dict:
+        """Wait until scrcpy has started for real, or has failed.  Returns
+        ``{"ok", "state", "pid", "device", "exit_code", "error", "kind",
+        "output"}``; *state* is ``"started"``, ``"failed"`` (scrcpy ended:
+        *error* is its own line saying why, *output* all it printed),
+        ``"timeout"`` (it did not reach the device within *timeout* s: it is
+        still running, stop it) or ``"cancelled"``.
+
+        Started means: scrcpy's server reported the device
+        (:data:`SCRCPY_CONNECTED`) and scrcpy was still running *settle*
+        seconds later.  A start that fails (no device, a refused option, no
+        audio with ``--require-audio``) ends within that time, so it is never
+        reported as started.  Each line scrcpy prints meanwhile goes to
+        *on_line*.  Needs a session log (``capture=True``)."""
+        from .adbproc import cancel_check
+
+        stop = cancel_check(cancel)
+        deadline = time.monotonic() + max(0.0, timeout)
+        connected_at = None
+
+        def feed(lines):
+            nonlocal connected_at
+            for line in lines:
+                if connected_at is None and SCRCPY_CONNECTED in line:
+                    connected_at = time.monotonic()
+                if on_line is not None:
+                    try:
+                        on_line(line)
+                    except Exception:
+                        pass
+
+        base = {"pid": self.pid, "device": None, "exit_code": None, "error": None,
+                "kind": None, "output": ""}
+        while True:
+            feed(self.new_lines())
+            code = self._proc.poll()
+            if code is not None:
+                feed(self._follower.rest())
+                ended = self.outcome(code)
+                if not ended["error"]:
+                    ended["error"] = f"scrcpy ended (exit code {code}) before it had started"
+                return dict(base, ok=False, state="failed", device=self.device, **ended)
+            now = time.monotonic()
+            if connected_at is not None and now - connected_at >= settle:
+                return dict(base, ok=True, state="started", device=self.device)
+            if stop is not None and stop():
+                return dict(base, ok=False, state="cancelled", error="cancelled",
+                            device=self.device)
+            if now >= deadline:
+                output = scrcpy_output(self.read_log()).strip()
+                reached = "reached the device but did not settle" if connected_at else (
+                    "did not reach the device")
+                return dict(base, ok=False, state="timeout", kind="timeout", device=self.device,
+                            error=f"scrcpy {reached} within {timeout:g} s", output=output)
+            time.sleep(0.05)
 
     @property
     def pid(self) -> int:
@@ -531,6 +759,8 @@ def launch_scrcpy(
     adb_server_port: int = 5037,
     log_path: Optional[str] = None,
     adb_path: Optional[str] = None,
+    capture: bool = False,
+    in_job: bool = False,
 ) -> ScrcpySession:
     """
     Start scrcpy for *serial* (or the only device) with *options*. Returns a
@@ -540,10 +770,24 @@ def launch_scrcpy(
     you can mirror a device plugged into another machine); a host that is this
     PC uses its own server (see :attr:`ScrcpySession.tunnel_host`).
 
+    Every start is logged (logger ``turboadb.scrcpy``, and the session log's
+    header) with the scrcpy executable that runs and the release it reports,
+    and the adb it is given: the one place every screen, recording and audio
+    capture of the CLI, the GUI and an embedded TurboADB starts scrcpy.
+
+    *capture* writes scrcpy's output to a session log of its own when no
+    *log_path* is given (see :meth:`ScrcpySession.wait_started`).  *in_job*
+    starts it in TurboADB's kill-on-close job (see :mod:`turboadb.adbproc`),
+    so it ends with the program that started it, a crash too.
+
     Raises :class:`ADBNotFoundError` if scrcpy is missing, or
     :class:`ScrcpyError` if it cannot be launched.
     """
     exe = find_scrcpy(scrcpy_path)
+    scrcpy_release = tool_version("scrcpy", exe)
+    adb_release = tool_version("adb", adb_path) if adb_path else None
+    if capture and not log_path:
+        log_path = new_session_log()
     opts = options or ScrcpyOptions()
     remote = _remote_server_host(adb_server_host)
     cmd = [exe]
@@ -571,12 +815,16 @@ def launch_scrcpy(
         # jagged/blocky whenever the window size didn't match the video size
         env["SDL_RENDER_SCALE_QUALITY"] = "1"
 
+    which = (f"scrcpy {scrcpy_release or '(release unknown)'} ({exe})"
+             + (f" with adb {adb_release or '(release unknown)'} ({adb_path})" if adb_path else ""))
+    _log.info("Starting %s for %s", which, serial or "the only device")
     logfh = None
     if log_path:
         try:
             logfh = open(log_path, "w", encoding="utf-8", errors="replace")
             # record EXACTLY what we run, so a failure is fully diagnosable
-            logfh.write("TurboADB launched scrcpy as:\n  " + " ".join(cmd) + "\n")
+            logfh.write(LOG_HEADER + "\n  " + " ".join(cmd) + "\n")
+            logfh.write(f"  {which}\n")
             if env and env.get("ANDROID_ADB_SERVER_ADDRESS"):
                 logfh.write(
                     "  adb server = tcp:{}:{}\n".format(
@@ -591,13 +839,19 @@ def launch_scrcpy(
     flags = NO_WINDOW
     if os.name == "nt":
         flags |= subprocess.CREATE_NEW_PROCESS_GROUP
+    start, more = subprocess.Popen, {}
+    if in_job:
+        from .adbproc import popen as start
+
+        more["stdin"] = subprocess.DEVNULL  # never the caller's (a `stop` line is ours)
     try:
-        proc = subprocess.Popen(
+        proc = start(
             cmd,
             creationflags=flags,
             env=env,
             stdout=(logfh or None),
             stderr=(subprocess.STDOUT if logfh else None),
+            **more,
         )
 
     except Exception as exc:  # pragma: no cover
@@ -611,4 +865,37 @@ def launch_scrcpy(
                 logfh.close()
             except Exception:
                 pass
-    return ScrcpySession(proc, serial, log_path=log_path, tunnel_host=remote)
+    session = ScrcpySession(proc, serial, log_path=log_path, tunnel_host=remote)
+    session.command = list(cmd)
+    session.scrcpy_path, session.scrcpy_version = exe, scrcpy_release
+    session.adb_path, session.adb_version = adb_path, adb_release
+    return session
+
+
+# Session logs new_session_log() made, in the temp folder: one older than a
+# day is a leftover (Windows keeps a running scrcpy's log from being deleted).
+# A name of their own: the window's screens keep logs of theirs there too.
+_SESSION_LOG_PREFIX = "turboadb-capture-"
+_SESSION_LOG_KEEP_S = 24 * 3600
+
+
+def new_session_log() -> str:
+    """A new, empty session log in the temp folder (for ``capture=True``);
+    leftovers of earlier sessions older than a day are removed first."""
+    folder = tempfile.gettempdir()
+    now = time.time()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith(_SESSION_LOG_PREFIX) and name.endswith(".log"):
+            path = os.path.join(folder, name)
+            try:
+                if now - os.path.getmtime(path) > _SESSION_LOG_KEEP_S:
+                    os.remove(path)
+            except OSError:
+                pass
+    fd, path = tempfile.mkstemp(prefix=_SESSION_LOG_PREFIX, suffix=".log")
+    os.close(fd)
+    return path
