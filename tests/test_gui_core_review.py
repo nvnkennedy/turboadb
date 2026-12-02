@@ -677,17 +677,24 @@ def test_changed_adb_path_offers_a_server_restart(app, monkeypatch):
 
     monkeypatch.setattr(mw_mod, "SettingsDialog", Dialog)
     offered = []
+    told = []
     fake = types.SimpleNamespace(
         _apply_theme=lambda *_args, **_kwargs: None,
         _log=lambda _text: None,
         _offer_adb_restart_for_new_binary=lambda: offered.append(True),
+        # 6.7.0: which copy runs after the change is said first
+        _log_tool_choice=lambda tool, when: told.append(tool),
     )
     mw_mod.MainWindow.show_settings(fake)
-    assert offered == [True]
+    assert offered == [True] and told == ["adb"]
 
     changes.clear()  # e.g. only the font changed
     mw_mod.MainWindow.show_settings(fake)
-    assert offered == [True]
+    assert offered == [True] and told == ["adb"]
+
+    changes.update({"adb_path_pinned": True})  # "Use exactly this copy" changes it too
+    mw_mod.MainWindow.show_settings(fake)
+    assert offered == [True, True] and told == ["adb", "adb"]
 
 
 def test_only_device_usb_target_matches_the_live_device_tab(app):

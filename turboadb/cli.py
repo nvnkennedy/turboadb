@@ -839,6 +839,12 @@ def build_parser() -> argparse.ArgumentParser:
                            help="ask Google and GitHub for the newest releases now")
     p_tstatus.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                            help="emit machine-readable JSON")
+    p_tdoctor = tools_sub.add_parser(
+        "doctor", help="why adb / scrcpy updates can or cannot reach Google and GitHub here: "
+                       "name lookup, TCP 443, TLS, HTTP (Python and Windows), the proxy, a "
+                       "verdict (reads only)")
+    p_tdoctor.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                           help="emit machine-readable JSON")
 
     p_self = setup_cmd(
         "self-update", "upgrade TurboADB itself (pip) + adb/scrcpy to the latest"
@@ -2141,10 +2147,14 @@ def _update_line(r: dict) -> tuple:
     """``(text, to_stderr)`` for one update_tool / check_tool answer."""
     tool, state = r["tool"], r.get("state")
     before = r.get("before") or "(none)"
+    via = {"google": "Google", "github": "GitHub", "winget": "winget"}.get(r.get("via"))
     if state == "updated":
-        text = (f"{tool:7} {before} -> {r.get('after') or '?'}   now {r.get('path')} "
-                "(the adb server keeps running)" if tool == "adb" else
-                f"{tool:7} {before} -> {r.get('after') or '?'}   now {r.get('path')}")
+        keeps = tool == "adb" and r.get("via") != "winget"
+        text = (f"{tool:7} {before} -> {r.get('after') or '?'}   now {r.get('path')}"
+                + (f" (from {via})" if via else "")
+                + (" (the adb server keeps running)" if keeps else ""))
+        if r.get("note"):
+            text += f"\n{'':7} note: {r['note']}"
         return text, False
     if state == "up-to-date":
         return f"{tool:7} {before}   up to date (newest {r.get('latest')})", False
@@ -2208,7 +2218,7 @@ def _update(args) -> int:
         print(text, file=sys.stderr if to_err else sys.stdout)
         if r.get("pinned") and r.get("state") != "not-downloadable":
             print(f"        note: {r['pinned']} is used instead (set on purpose: "
-                  f"TURBOADB_{tool.upper()} or Settings > Tools)")
+                  f"TURBOADB_{tool.upper()}, or Settings > Tools with \"Use exactly this copy\")")
     return 1 if failed else 0
 
 
@@ -2226,6 +2236,7 @@ def _version(args) -> int:
             rows[tool] = {
                 "version": tools.tool_version(tool, where["path"]) if where["path"] else None,
                 "path": where["path"], "source": where["source"], "error": where["error"],
+                "pinned": where.get("pinned", False), "note": where.get("note"),
             }
     missing = [name for name, row in rows.items() if not row["path"]]
     if _JSON["on"]:
@@ -2239,7 +2250,26 @@ def _version(args) -> int:
             continue
         source = f"   ({tools.SOURCE_TEXT.get(row['source'], row['source'])})" if row["source"] else ""
         print(f"{name:8} {row['version'] or '(release unknown)':9} {row['path']}{source}")
+        if row.get("note"):
+            print(f"{'':8} note: {row['note']}")
     return 3 if missing else 0
+
+
+def _tools_doctor(args) -> int:
+    """``turboadb tools doctor``: why updates can or cannot reach Google and
+    GitHub here (see netdoctor).  Exit 0 when adb and scrcpy can both be
+    updated by one way or another, 1 otherwise."""
+    from . import netdoctor
+
+    if not _JSON["on"]:
+        print("Looking at Google and GitHub from here (reads only, about a minute)…",
+              file=sys.stderr, flush=True)
+    report = netdoctor.run()
+    if _JSON["on"]:
+        print(json.dumps(report, default=str, indent=2))
+    else:
+        print(netdoctor.text(report))
+    return 0 if report["ok"] else 1
 
 
 def _tools_status_text(report: dict) -> str:
@@ -2259,7 +2289,7 @@ def _tools_status_text(report: dict) -> str:
     state_text = {"up-to-date": "up to date", "update-available": "UPDATE AVAILABLE",
                   "unknown": "not checked yet (turboadb tools status --check)",
                   "not-found": "NOT FOUND (turboadb update)",
-                  "older-in-use": "AN OLDER COPY RUNS (its path is set on purpose)",
+                  "older-in-use": "AN OLDER COPY RUNS (set on purpose: used exactly)",
                   "not-downloadable": "TurboADB downloads none for this machine"}
     for tool in ("adb", "scrcpy"):
         r = report[tool]
@@ -2271,9 +2301,17 @@ def _tools_status_text(report: dict) -> str:
             lines.append(f"{tool:7} not found{': ' + r['error'] if r['error'] else ''}")
         latest = r["latest"] or "?"
         lines.append(f"{'':7} latest  {latest} - {state_text.get(r['state'], r['state'])}")
+        if r.get("latest_error"):
+            lines.append(f"{'':7}         why: {r['latest_error']}")
+        names = {"google": "Google", "github": "GitHub", "winget": "winget"}
+        for source, newest in (r.get("latest_by_source") or {}).items():
+            why = (r.get("source_errors") or {}).get(source)
+            lines.append(f"{'':7}         {names.get(source, source)}: {newest or '?'}"
+                         + (f" ({why})" if why and not newest else ""))
         if r["state"] == "older-in-use" and r.get("newest_other"):
-            lines.append(f"{'':7}         {r['newest_other']} is on this PC (below): clear the path "
-                         "in Settings > Tools / TURBOADB_" + tool.upper() + " to use it")
+            lines.append(f"{'':7}         {r['newest_other']} is on this PC (below): untick \"Use "
+                         "exactly this copy\" in Settings > Tools / clear TURBOADB_"
+                         + tool.upper() + " to use it")
         if not r["downloadable"]:
             lines.append(f"{'':7}         TurboADB downloads no {tool} for this machine")
         if r["note"]:
@@ -2655,6 +2693,8 @@ def main(argv=None) -> int:
             return _update(args)
         if cmd == "version":
             return _version(args)
+        if cmd == "tools" and getattr(args, "tools_cmd", None) == "doctor":
+            return _tools_doctor(args)
         if cmd == "tools":
             return _tools_status(args)
 

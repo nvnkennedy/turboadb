@@ -67,6 +67,10 @@ DEFAULTS = {
     "android_shell_pty": True,
     "adb_path": "",  # blank = auto-detect
     "scrcpy_path": "",  # blank = auto-detect
+    # A path above competes with TurboADB's own copies: the newest release runs.
+    # Pinned, the path's copy runs even while a newer one is on the PC.
+    "adb_path_pinned": False,
+    "scrcpy_path_pinned": False,
     "ffmpeg_path": "",  # blank = auto (cache/PATH); for the Webcam tab
     "scrcpy_max_size": 0,  # 0 = native
     "scrcpy_bit_rate": "16M",

@@ -16,6 +16,8 @@
 
 ---
 
+> **6.7.0:** the newest adb and scrcpy run, also over an older path set in Settings ("Use exactly this copy" keeps one); a device tab starts the scrcpy Settings names now; a head unit's screen forwards its sound (car playback) in Compatibility mode too; scrcpy updates also where GitHub's API is blocked or used up, through the Windows proxy settings when needed, or through winget, and say why when they can't (`turboadb tools doctor` shows each step towards Google and GitHub); an embedded screen that stays black is started again once, its scrcpy log kept.
+>
 > **6.6.0:** adb and scrcpy keep to their newest releases by themselves (once a day, without stopping the adb server, also embedded), `turboadb update` / `version` / `tools status`, the head units' playback audio (`turboadb scrcpy --automotive-audio`, `turboadb audio` for a program that holds TurboADB), scrcpy's own error instead of "started", and each device's serial in the sidebar.
 >
 > **6.5.0:** for programs that drive adb through TurboADB: no adb.exe outlives a crashed host, every blocking call can be cancelled, timeouts and device problems are reported one way, boot waiting a test can rely on, and a UI-tree helper.
@@ -71,7 +73,7 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-6.6.0-win64.exe`** from the
+1. Download **`TurboADB-6.7.0-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
@@ -84,7 +86,7 @@ TurboADB is published on GitHub Releases, not on PyPI, so pip installs the wheel
 attached to the release:
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl
 ```
 
 On Windows this already includes the app: the package carries the same
@@ -94,7 +96,7 @@ replace the packaged file). To run the GUI from the Python code instead — on
 Linux or macOS, for example — add the GUI extra:
 
 ```bash
-pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl"
+pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl"
 ```
 
 Then use any of: `turboadb-gui` (the app), `turboadb <command>` (the CLI), or
@@ -533,7 +535,13 @@ automotive)**, software rendering, the keyboard mode (Standard SDK or UHID
 hardware keyboard), **Device camera** with Back / Front — the device's own camera
 instead of its screen, needing scrcpy 2.2+ and Android 12+ — **Manage
 displays…** and **All displays**. Audio needs Android 11+; tune codec, bitrate
-and latency in **Settings → scrcpy**.
+and latency in **Settings → scrcpy**. On a head unit (and in Compatibility
+mode) the device's sound is forwarded as **car playback**
+(`--audio-source=playback --audio-dup --require-audio --audio-buffer=50`, the
+configuration confirmed on head units), and every start says in the log what
+audio it asked for, or why it has none. An embedded screen that reaches the
+device but stays black is started again once; its scrcpy log is kept in
+`~/.turboadb/logs`.
 
 **All displays at once** — cars, and any device with several displays, get an
 **IVI Displays** tab (**Displays** on other devices) that shows every display
@@ -887,8 +895,16 @@ the device tabs.
 adb and scrcpy also keep to their newest releases **by themselves**: once a day
 TurboADB installs Google's and scrcpy's newest release into `~/.turboadb/tools`
 (also when it runs inside another program), while the adb server keeps running,
-and the newest copy it has is the one it runs. **Settings › Tools** shows which
-adb and scrcpy run, and turns this off (as does `TURBOADB_AUTO_FETCH=0`).
+and the newest copy is the one it runs, also over an older one named in
+**Settings › Tools** (tick **Use exactly this copy** there to keep that one).
+Settings › Tools shows which adb and scrcpy run, and turns this off (as does
+`TURBOADB_AUTO_FETCH=0`). On a network that blocks or limits GitHub's API,
+scrcpy's newest release is read from github.com's release page, and on Windows
+through the Windows proxy settings when Python's own client gets no answer; a
+check that still fails says why. Where winget is installed it is the other way:
+a copy that came from winget is updated by winget, and so is one whose newest
+release Google or GitHub could not name. `turboadb tools doctor` shows, step by
+step, why Google or GitHub can or cannot be reached from a PC.
 
 ```bash
 turboadb self-update      # upgrade TurboADB itself, then adb/scrcpy

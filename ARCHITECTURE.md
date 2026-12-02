@@ -185,13 +185,31 @@ latest GitHub release, downloads and verifies the newer archive, and swaps it in
 while the adb server and any scrcpy keep running (`_swap_live_or_stopped`:
 Windows lets the folder of a running program be renamed, so the old copy runs
 on from `*.old` and every new start uses the new one; the server picks it up at
-its next start). The newer copy then wins over winget's by its release. Only an
+its next start). The newer copy then wins over winget's by its release, and over
+a Settings path's copy unless that one is pinned ("Use exactly this copy",
+`adb_path_pinned` / `scrcpy_path_pinned`): `tools._choose` takes the newest
+release of the Settings copy and TurboADB's own, `tools._resolve` keeps the
+choice for a few seconds and looks again when one of those files changes. The
+GUI's device tabs keep no scrcpy path: every screen start asks `find_scrcpy`.
+The publishers' pages are read by `netfetch.py`: Python's client, then on
+Windows the Windows network settings (PowerShell's .NET client with the system
+proxy, PAC and this account's sign-in); scrcpy's newest release from GitHub's
+API, else github.com's release page. Why a page could not be read is kept
+(`toolsdl.latest_error`) and said in the update's result. `update_tool` asks
+the official source and, where the copy that runs is winget's or that source
+did not answer, winget (`winget_show`); `_routes` orders the ways to try,
+winget first when it has the newest, and a way that fails hands over to the
+next. The answer says where the update came from (`via`), each source's newest
+(`latest_by_source`) and why one could not say (`source_errors`).
+`netdoctor.py` is `turboadb tools doctor`: every step towards Google and
+GitHub, each a function the tests replace. Only an
 update allowed to (`stop_if_in_use`), and only when Windows refuses the swap,
 stops the server first. `auto_update` runs it once a day (`.update-check.json`
 in the tools folder; an hour later after a failed check), from the window at
 start and hourly (also embedded) and from the CLI's `scrcpy` / `audio`; the
 `.update.lock` file keeps two processes from swapping the same folder. A path
-set on purpose is never updated by itself. `tools_report` is what
+set on purpose (an environment variable, or a pinned Settings path) is never
+updated by itself. `tools_report` is what
 `turboadb tools status` and Settings > Tools show. Each
 is downloaded only where a build exists for the machine
 (`adb_download_supported()`: Windows, macOS and Linux on x86-64, Google's one

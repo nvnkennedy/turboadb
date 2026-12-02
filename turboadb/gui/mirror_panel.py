@@ -708,6 +708,39 @@ def _purge_scrcpy_logs() -> None:
 
 atexit.register(_purge_scrcpy_logs)
 
+# scrcpy logs of starts that went wrong, kept for a report: the session logs
+# above are deleted when their screen ends.  The newest few are kept.
+KEPT_SCRCPY_LOGS = 10
+
+
+def keep_scrcpy_log(session, why: str) -> str | None:
+    """Copy *session*'s scrcpy log to ``~/.turboadb/logs`` (the newest
+    :data:`KEPT_SCRCPY_LOGS` stay) and return the copy's path, or None."""
+    from ..config import user_path
+
+    source = getattr(session, "log_path", None)
+    if not source or not os.path.isfile(source):
+        return None
+    folder = user_path("logs")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dest = os.path.join(folder, f"scrcpy-{why}-{stamp}-{os.getpid()}.log")
+        with open(source, "rb") as src, open(dest, "wb") as out:
+            out.write(src.read())
+        kept = sorted(
+            (os.path.join(folder, name) for name in os.listdir(folder)
+             if name.startswith("scrcpy-") and name.endswith(".log")),
+            key=os.path.getmtime, reverse=True)
+        for old in kept[KEPT_SCRCPY_LOGS:]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        return dest
+    except OSError:
+        return None
+
 
 def _parse_display_size(size):
     """``(width, height)`` from ``"1920x720"`` or a pair, else None."""
@@ -2055,6 +2088,7 @@ class MirrorPanel(QWidget):
         self._pan = [0.5, 0.5]  # which part of a zoomed picture shows (0 to 1)
         self._syncing_zoom = False
         self._no_picture_asked = False  # the "no picture yet" question, once a start
+        self._no_picture_retried = False  # the one restart of a screen that stayed black
         self._next_step_box = None  # the "scrcpy is not starting" question, while open
         self._next_step_running = False  # whether that question is about a live scrcpy
         lay = QVBoxLayout(self)
@@ -3617,31 +3651,43 @@ class MirrorPanel(QWidget):
         except Exception:
             pass
 
+    # The sources a head unit plays to the car: on one, they are captured the
+    # way that works there (car playback), whatever the list says.
+    _CAR_SOURCES = ("output", "playback", AUTOMOTIVE_AUDIO_SOURCE)
+
     def _apply_audio_options(self, opts: ScrcpyOptions, *, allow_audio=True,
                              compat=None) -> ScrcpyOptions:
         """Attach the persisted audio profile to one scrcpy session.
 
-        Compatibility mode (*compat*, else the Options setting) leaves audio
-        off, except "Car playback (automotive)": that is
-        ``ScrcpyOptions.use_automotive_audio`` exactly, the configuration
-        confirmed on the head units, the same one ``turboadb scrcpy
-        --automotive-audio`` and ``turboadb audio`` use.  A device that
+        "Car playback (automotive)" is ``ScrcpyOptions.use_automotive_audio``
+        exactly, the configuration confirmed on the head units, the same one
+        ``turboadb scrcpy --automotive-audio`` and ``turboadb audio`` use.  On
+        a head unit (an automotive device, or Compatibility mode) the device's
+        sound ("output", "playback") is captured that way too: the default
+        "output" used to give Compatibility mode no audio at all, silently.
+        Another source (the microphone…) is used as chosen.  A device that
         refused audio at this panel's last start (see
         :meth:`_retry_or_show_scrcpy_failure`) gets none until the audio
-        options change."""
+        options change.  Why a start has no audio is kept in
+        ``_audio_off_reason`` for the start's log line."""
         if compat is None:
             compat = bool(self._opt["compat"])
         source = str(self._audio_value("cmb_audio_source", "output"))
-        car = source == AUTOMOTIVE_AUDIO_SOURCE
-        enabled = (
-            allow_audio
-            and self._audio_enabled()
-            and (car or not compat)
-            and not getattr(opts, "no_audio", False)
-            and not self.__dict__.get("_audio_refused")
-        )
-        opts.no_audio = not enabled
-        if not enabled:
+        head_unit = bool(compat or getattr(self, "automotive", False))
+        car = source == AUTOMOTIVE_AUDIO_SOURCE or (head_unit and source in self._CAR_SOURCES)
+        if not allow_audio:
+            reason = "this view has no audio of its own"
+        elif not self._audio_enabled():
+            reason = "audio is off (the speaker button / Options → Forward audio)"
+        elif getattr(opts, "no_audio", False):
+            reason = "this start asked for none"
+        elif self.__dict__.get("_audio_refused"):
+            reason = "the device refused audio at the last start"
+        else:
+            reason = None
+        self._audio_off_reason = reason
+        opts.no_audio = reason is not None
+        if opts.no_audio:
             return opts
         if car:
             return opts.use_automotive_audio()
@@ -3653,6 +3699,18 @@ class MirrorPanel(QWidget):
         opts.audio_output_buffer = int(saved.get("scrcpy_audio_output_buffer", 10))
         opts.audio_dup = bool(saved.get("scrcpy_audio_dup", False)) and source == "playback"
         return opts
+
+    def _audio_line(self, opts: ScrcpyOptions) -> str:
+        """The log line that says what audio this start asks scrcpy for, with
+        its exact arguments, or why it has none."""
+        if opts.no_audio:
+            why = self.__dict__.get("_audio_off_reason") or "not asked for"
+            return f"[INFO] audio: off ({why})"
+        args = [a for a in opts.to_args()
+                if a.startswith(("--audio", "--require-audio", "--no-audio"))]
+        what = ("car playback" if opts.automotive_audio
+                else f"{opts.audio_source or 'output'}")
+        return f"[INFO] audio: {what} ({' '.join(args)})"
 
     _MAX_TIP = "Maximize view: give the device screen the whole window"
     _RESTORE_TIP = "Restore view: bring back the controls, tabs and side panels (Esc)"
@@ -5065,6 +5123,7 @@ class MirrorPanel(QWidget):
         if not _retry:
             self._cancel_retry()
             self._retry_count = 0  # a fresh manual start
+            self._no_picture_retried = False
         if display_id == "__use_combo__":
             display_id = self.cmb_display.currentData()
         # The camera is its own video source — it has no display id and scrcpy
@@ -5185,6 +5244,7 @@ class MirrorPanel(QWidget):
         self._launch_opts = opts  # a parallel recorder copies its video settings
         self._no_picture_asked = False
         self._dismiss_next_step()
+        self.log.emit(self._audio_line(opts))
         if camera:
             self.status.setText(f"Camera ({camera}) — live view")
         if opts.render_driver == "software":
@@ -5490,6 +5550,7 @@ class MirrorPanel(QWidget):
         if not found:
             return
         self._video_reported = True
+        self._no_picture_retried = False  # a picture came: a later start may retry again
         opts = self._launch_opts
         rate = f" at {opts.bit_rate} bit/s" if opts is not None and opts.bit_rate else ""
         self.log.emit(f"[INFO] screen video: {found[0]}x{found[1]}{rate}")
@@ -5509,6 +5570,54 @@ class MirrorPanel(QWidget):
         self._video_aspect = aspect
         self.display_shape_changed.emit()
         self._apply_zoom()
+
+    # An embedded screen whose scrcpy reached the device but drew no picture
+    # in this long is restarted once (see _no_picture_after_embed).
+    _NO_PICTURE_S = 8.0
+
+    def _picture_overdue(self) -> bool:
+        """True when scrcpy's window is embedded and scrcpy reached the device,
+        yet it named no picture size ("Texture") for _NO_PICTURE_S: a screen
+        that stays black.  Its whole log is read once more first, so a size
+        line pushed out of the short tail by later lines is found."""
+        session = self._scrcpy
+        if (session is None or not self._embed_on or not self._child_hwnd
+                or self._rec_mode == "integrated" or self._no_picture_asked
+                or time.time() - getattr(self, "_start_t", 0) < self._NO_PICTURE_S
+                or not session.running):
+            return False
+        text = _read_log_tail(session)
+        if "[server] INFO: Device:" not in text:
+            return False  # (no readable log: nothing to go by)
+        if _video_size_in_log(text):
+            self._report_video_size()
+            self._video_reported = True
+            return False
+        return True
+
+    def _no_picture_after_embed(self) -> None:
+        """The embedded screen stayed black (see _picture_overdue): keep
+        scrcpy's log for a report and start it again, once.  A screen that
+        still shows nothing after that is left running, said once."""
+        self._no_picture_asked = True
+        kept = keep_scrcpy_log(self._scrcpy, "no-picture")
+        where = f" scrcpy's log: {kept}" if kept else ""
+        if self.__dict__.get("_no_picture_retried"):
+            self.log.emit(
+                f"[WARNING] still no picture from the device after a restart; the screen "
+                f"keeps waiting (Stop, then Start, to try again).{where}")
+            return
+        self._no_picture_retried = True
+        self.log.emit(
+            f"[WARNING] scrcpy is connected but drew no picture in {int(self._NO_PICTURE_S)} s; "
+            f"starting it again once.{where}")
+        session, self._scrcpy = self._scrcpy, None
+        window_handle = self._release_viewer()
+        self._stop_scrcpy_async(session, self._win_title, window_handle)
+        self.status.show()
+        self.status.setText("No picture yet — starting the screen again…")
+        self._schedule_retry(300, self._retry_start)
+        self._refresh_buttons()
 
     def _check_alive(self):
         """Poll the scrcpy process. Readiness = its window is up (works for embed
@@ -5534,6 +5643,9 @@ class MirrorPanel(QWidget):
             self.screen_ready.emit()
         if not self._video_reported:
             self._report_video_size()
+            if self._picture_overdue():
+                self._no_picture_after_embed()
+                return
         if self._became_ready and self._child_hwnd:
             self._follow_video_shape()
 
@@ -5567,9 +5679,11 @@ class MirrorPanel(QWidget):
                 action = "giving up"  # (_retry_or_show_scrcpy_failure says why)
             else:
                 action = "retrying"
+            kept = keep_scrcpy_log(self._scrcpy, "no-window")
             self.log.emit(
                 f"[WARNING] scrcpy didn't show a window within "
                 f"{int(self._STARTUP_TIMEOUT)}s — {action}."
+                + (f" scrcpy's log: {kept}" if kept else "")
             )
             session, self._scrcpy = self._scrcpy, None
             err = (session.read_log() or "").strip()
@@ -5595,7 +5709,7 @@ class MirrorPanel(QWidget):
         early_death = ran_s < self._STARTUP_GRACE
         ready = self._became_ready and not (self._embed_on and early_death)
         was_integrated_recording = self._rec_mode == "integrated" and self._recording
-        self._scrcpy = None
+        ended, self._scrcpy = self._scrcpy, None
         self._release_viewer()
         self._refresh_buttons()
         self.status.show()
@@ -5611,7 +5725,11 @@ class MirrorPanel(QWidget):
         if ready:
             self._retry_count = 0
             self.status.setText("Screen ended. Click “▶ Start” to view it again.")
-            self.log.emit("[OK] mirror ended")
+            # A screen that ended by itself (Stop never comes here): what scrcpy
+            # said up to then is kept for a report, as its session log is
+            # deleted when the next screen starts.
+            kept = keep_scrcpy_log(ended, "ended")
+            self.log.emit("[OK] mirror ended" + (f" (scrcpy's log: {kept})" if kept else ""))
             return
 
         self._retry_or_show_scrcpy_failure(err)

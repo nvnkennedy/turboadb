@@ -27,6 +27,7 @@ def no_server(monkeypatch):
 def no_adb(monkeypatch):
     """No adb anywhere, and no download; the downloads asked for (returned)."""
     monkeypatch.setattr(tools, "_discover", lambda name: None)
+    monkeypatch.setattr(tools, "_discover_with_source", lambda name, setting=None: (None, None))
     monkeypatch.setattr(tools, "_gui_setting", lambda name: None)
     monkeypatch.delenv("TURBOADB_ADB", raising=False)
     fetched = []

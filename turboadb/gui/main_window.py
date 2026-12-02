@@ -712,7 +712,9 @@ _SETTING_LABELS = {
     "term_font": "terminal font",
     "term_font_size": "terminal font size",
     "adb_path": "adb path",
+    "adb_path_pinned": "adb: use exactly this copy",
     "scrcpy_path": "scrcpy path",
+    "scrcpy_path_pinned": "scrcpy: use exactly this copy",
     "ffmpeg_path": "ffmpeg path",
     "screen_backend": "screen renderer",
     "logcat_format": "logcat format",
@@ -741,6 +743,9 @@ def _describe_settings(changes: dict) -> str:
             named.append(f"theme: {theme.theme_label(value)}")
         elif key == "screen_backend":
             named.append(f"screen renderer: {value}")
+        elif key in _SETTING_LABELS:
+            # (before the groups below: "scrcpy_path" is not a screen option)
+            named.append(_SETTING_LABELS[key])
         elif key.startswith("scrcpy_audio"):
             if "audio options" not in groups:
                 groups.append("audio options")
@@ -3413,8 +3418,33 @@ class MainWindow(QMainWindow):
             from .mirror_panel import MirrorPanel
 
             MirrorPanel.apply_default_backend(self, old_backend)
-        if "adb_path" in changes:
+        if {"scrcpy_path", "scrcpy_path_pinned"} & set(changes):
+            self._log_tool_choice("scrcpy", "from the next screen start")
+        if {"adb_path", "adb_path_pinned"} & set(changes):
+            self._log_tool_choice("adb", "for new device tabs")
             self._offer_adb_restart_for_new_binary()
+
+    def _log_tool_choice(self, tool: str, when: str) -> None:
+        """Say which copy of *tool* runs after a Settings change, and why: the
+        newest of the Settings copy and TurboADB's own, unless pinned."""
+        try:
+            from ..tools import SOURCE_TEXT, clear_tools_cache, locate, tool_version
+
+            clear_tools_cache()
+            where = locate(tool)
+            path = where.get("path")
+            if not path:
+                self._log(f"[WARNING] {tool}: {where.get('error') or where.get('note') or 'none found'}")
+                return
+            source = SOURCE_TEXT.get(where.get("source"), where.get("source"))
+            self._log(
+                f"[INFO] {tool} {tool_version(tool, path) or '(release unknown)'} ({path}, "
+                f"{source}{', used exactly' if where.get('pinned') else ''}) runs {when}"
+            )
+            if where.get("note"):
+                self._log(f"[INFO] {where['note']}")
+        except Exception:
+            pass
 
     def _offer_adb_restart_for_new_binary(self):
         """A new adb path only takes over once that binary owns the daemon;

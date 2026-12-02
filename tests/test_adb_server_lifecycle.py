@@ -562,6 +562,9 @@ def test_gui_adb_path_honours_turboadb_adb_like_find_adb(monkeypatch, tmp_path):
     configured = {"adb_path": str(paths["setting"])}
     monkeypatch.setattr(settings, "get", lambda key, default=None: configured.get(key, default))
     monkeypatch.setattr(toolsdl, "managed_adb", lambda: str(paths["managed"]))
+    # TurboADB's own copy (6.7.0: it competes with the Settings one by release)
+    monkeypatch.setattr(tools, "_turboadb_copies",
+                        lambda name: [(str(paths["managed"]), "turboadb")] if name == "adb" else [])
     tools.clear_tools_cache()
 
     monkeypatch.setenv("TURBOADB_ADB", str(paths["env"]))

@@ -236,6 +236,69 @@ def _no_real_device_connect(monkeypatch):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_real_adb_server_start():
+    """No test starts an adb server from an adb of this PC (winget's, PATH's,
+    the SDK's): it would serve the developer's own phones and outlive the run.
+    Only an adb the tests made (under the temp folder) may be started; any
+    other start fails loudly, naming the adb, instead of quietly running it."""
+    import tempfile
+
+    from turboadb import adbproc
+
+    real = adbproc.popen
+    allowed = [os.path.normcase(os.path.realpath(tempfile.gettempdir())),
+               os.path.normcase(os.path.realpath(_TEST_HOME))]
+
+    import subprocess
+
+    def guarded(cmd, *args, **kwargs):
+        if subprocess.Popen is not adbproc._REAL_POPEN:
+            return real(cmd, *args, **kwargs)  # a test's stand-in: no process starts
+        try:
+            argv = [str(part) for part in cmd]
+        except TypeError:
+            argv = [str(cmd)]
+        if any(part in ("start-server", "fork-server") for part in argv):
+            exe = os.path.normcase(os.path.realpath(argv[0])) if argv else ""
+            if os.path.isabs(argv[0]) and not any(exe.startswith(root) for root in allowed):
+                raise OSError(f"a test tried to start this PC's adb server with {argv[0]}")
+            if not os.path.isabs(argv[0]):
+                raise OSError(f"a test tried to start an adb server with {argv[0]!r} from PATH")
+        return real(cmd, *args, **kwargs)
+
+    # Any adb command but "version" starts a server when none answers (adb
+    # forks "fork-server" by itself): so no real process of an adb of this PC
+    # runs at all, whatever starts it (subprocess.run, Popen, adbproc).
+    real_execute = subprocess.Popen._execute_child
+
+    def first_word(args):
+        if isinstance(args, (list, tuple)):
+            return str(args[0]) if args else "", [str(a) for a in args[1:]]
+        text = str(args).strip()
+        if text.startswith('"'):
+            head, _, rest = text[1:].partition('"')
+        else:
+            head, _, rest = text.partition(" ")
+        return head, rest.split()
+
+    def execute_child(self, args, executable, *rest, **kwargs):
+        program, words = first_word(args)
+        name = os.path.basename(str(executable or program)).lower()
+        if name in ("adb", "adb.exe") and words[:1] != ["version"]:
+            exe = os.path.normcase(os.path.realpath(str(executable or program)))
+            if not (os.path.isabs(str(executable or program))
+                    and any(exe.startswith(root) for root in allowed)):
+                raise OSError(f"a test tried to run this PC's adb: {program} {' '.join(words)}")
+        return real_execute(self, args, executable, *rest, **kwargs)
+
+    stand_in = pytest.MonkeyPatch()
+    stand_in.setattr(adbproc, "popen", guarded)
+    stand_in.setattr(subprocess.Popen, "_execute_child", execute_child)
+    yield
+    stand_in.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _no_adb_server_of_this_pc():
     """A developer's PC often has an adb server running, with devices
     attached, and no test may reach it: a connection to its port on this PC
@@ -333,6 +396,27 @@ def _no_internet():
 
     stand_in = pytest.MonkeyPatch()
     stand_in.setattr(urllib.request, "urlopen", guarded)
+
+    # netfetch's two other ways out: urllib without following a redirect (an
+    # opener of its own, not urlopen), and Windows PowerShell with the system
+    # proxy.  Neither runs in a test unless the test fakes it.
+    from turboadb import netfetch
+
+    real_open = netfetch._open
+
+    def guarded_open(req, timeout, follow):
+        if not follow:
+            host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                raise urllib.error.URLError(socket.gaierror(11001, f"no test reaches {host}"))
+        return real_open(req, timeout, follow)  # (follow: urlopen, guarded above)
+
+    def no_system_fetch(url, *args, **kwargs):
+        raise netfetch.FetchError(f"no test reaches {urllib.parse.urlparse(url).hostname}")
+
+    stand_in.setattr(netfetch, "_open", guarded_open)
+    stand_in.setattr(netfetch, "system_fetch_supported", lambda: False)
+    stand_in.setattr(netfetch, "system_fetch", no_system_fetch)
     yield
     stand_in.undo()
 

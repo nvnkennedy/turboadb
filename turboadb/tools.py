@@ -2,21 +2,25 @@
 Locate the ``adb`` and ``scrcpy`` executables robustly, with clear, actionable
 errors when they are missing.
 
-Search order (first hit wins):
+Search order:
   1. an explicit path argument
   2. the ``TURBOADB_ADB`` / ``TURBOADB_SCRCPY`` environment variables
-  3. the GUI's ``adb_path`` / ``scrcpy_path`` setting (``~/.turboadb/settings.json``)
-  4. TurboADB's own copy: what winget installed (``Google.PlatformTools``,
-     ``Genymobile.scrcpy``) or TurboADB's tools folder (``~/.turboadb/tools``),
-     whichever is the NEWER release (read from the executables themselves)
-  5. binaries bundled inside this package (``turboadb/bin/...``), if present
-  6. the system ``PATH``
-  7. common Android SDK / install locations
+  3. the NEWEST release (read from the executables themselves) of:
+     the GUI's ``adb_path`` / ``scrcpy_path`` setting (``~/.turboadb/settings.json``)
+     and TurboADB's own copies, what winget installed (``Google.PlatformTools``,
+     ``Genymobile.scrcpy``) and TurboADB's tools folder (``~/.turboadb/tools``).
+     The Settings copy wins a tie, and runs whatever else is newer when its
+     ``adb_path_pinned`` / ``scrcpy_path_pinned`` setting ("Use exactly this
+     copy") is on.
+  4. binaries bundled inside this package (``turboadb/bin/...``), if present
+  5. the system ``PATH``
+  6. common Android SDK / install locations
 
-5 to 7 are used only while TurboADB has no copy of its own, and never
-silently: the first use of one is logged as a warning, with where it came
-from.  The automatic update (``toolsdl.auto_update``) installs TurboADB's own
-copy, which then wins.
+4 to 6 are used only while there is no copy of 3, and never silently: the
+first use of one is logged as a warning, with where it came from.  The
+automatic update (``toolsdl.auto_update``) installs TurboADB's own copy, which
+then wins once it is the newest.  A Settings copy that does not run because
+another is newer is logged too (once).
 
 Auto-detection (4 to 8) never looks in the current folder, and every answer is
 an absolute path.  A relative path given on purpose (1 to 3) names a file in
@@ -457,21 +461,26 @@ def _turboadb_copies(name: str) -> list:
     return found
 
 
+def _newest_of(name: str, copies: list) -> tuple:
+    """The ``(path, source)`` of *copies* with the newest release, read from the
+    executables (see :func:`tool_version`).  The earlier one wins a tie, and
+    one whose release can't be read loses to one whose release can.  Only with
+    two copies or more is a release read: one copy is simply that one."""
+    if len(copies) < 2:
+        return copies[0] if copies else (None, None)
+    best, best_version = copies[0], parse_version(tool_version(name, copies[0][0]) or "0")
+    for copy in copies[1:]:
+        version = parse_version(tool_version(name, copy[0]) or "0")
+        if version > best_version:
+            best, best_version = copy, version
+    return best
+
+
 def managed_copy(name: str) -> str | None:
     """TurboADB's own copy of *name*: winget's or the one in TurboADB's tools
     folder, whichever is the newer release.  winget's when both say the same
-    release, or a release can't be read (the order before 6.6.0).
-
-    Only with two copies is a release read: one copy is simply that one."""
-    copies = _turboadb_copies(name)
-    if len(copies) < 2:
-        return copies[0][0] if copies else None
-    best, best_version = copies[0][0], parse_version(tool_version(name, copies[0][0]) or "0")
-    for path, _source in copies[1:]:
-        version = parse_version(tool_version(name, path) or "0")
-        if version > best_version:
-            best, best_version = path, version
-    return best
+    release, or a release can't be read (the order before 6.6.0)."""
+    return _newest_of(name, _turboadb_copies(name))[0]
 
 
 # Where each source of a copy is, for a person reading a report.
@@ -490,15 +499,22 @@ SOURCE_TEXT = {
 _FALLBACK_LOGGED: set = set()
 
 
-def _discover_with_source(name: str) -> tuple:
+def _discover_with_source(name: str, setting: str | None = None) -> tuple:
     """``(path, source)`` of the copy of *name* auto-detection uses, or
-    ``(None, None)``: TurboADB's own copy (see :func:`managed_copy`), then the
-    adb inside scrcpy's folder (adb only), the package's bundled copy, PATH
-    and the SDK locations; never one in the current folder."""
-    own = managed_copy(name)
-    if own:
-        winget = winget_copy(name)
-        return own, ("winget" if winget and _same_path(own, winget) else "turboadb")
+    ``(None, None)``.
+
+    The newest release of the Settings path's copy (*setting*, an existing
+    executable) and TurboADB's own copies (winget's and the one in its tools
+    folder) runs: an update TurboADB installs takes over from an older copy
+    chosen in Settings, and a newer copy chosen there takes over from
+    TurboADB's.  The Settings copy wins a tie.  With none of those, the adb
+    inside scrcpy's folder (adb only), the package's bundled copy, PATH and
+    the SDK locations, in that order; never one in the current folder."""
+    copies = _turboadb_copies(name)
+    if setting:
+        copies = [(setting, "setting")] + [c for c in copies if not _same_path(c[0], setting)]
+    if copies:
+        return _newest_of(name, copies)
     for candidates, source in (
         (_managed_candidates(name)[1:] + _winget_scrcpy_adb(name), "scrcpy-adb"),
         (_bundled_candidates(name), "bundled"),
@@ -543,6 +559,103 @@ def _stale_setting_text(name: str, value: str, found: str | None) -> str:
     )
 
 
+def _older_setting_text(name: str, setting: str, found: str) -> str:
+    """Why the copy chosen in Settings does not run: another one is newer."""
+    mine, other = tool_version(name, setting), tool_version(name, found)
+    return (
+        f"The {name} in Settings ({setting}, {mine or 'release unknown'}) is older than "
+        f"{found} ({other or 'release unknown'}), so the newer one runs. To run the "
+        f"Settings one anyway, tick \"Use exactly this copy\" in Settings → Tools."
+    )
+
+
+def _gui_pinned(name: str) -> bool:
+    """True when Settings → Tools says to run exactly the Settings path of
+    *name*, even while a newer copy is on the PC."""
+    try:
+        from .gui import settings as settings_mod  # stdlib-only module
+
+        return bool(settings_mod.get(f"{name}_path_pinned", False))
+    except Exception:
+        return False
+
+
+_ENV_VARS = {"adb": "TURBOADB_ADB", "scrcpy": "TURBOADB_SCRCPY"}
+
+
+def _choose(name: str, explicit: str | None = None) -> dict:
+    """Which copy of *name* runs, and why: ``{"path", "source", "configured",
+    "error", "note", "pinned"}`` (see :func:`locate`).  Reads the files and
+    the settings now; never raises, never logs."""
+    env_var = _ENV_VARS[name]
+    env = (os.environ.get(env_var) or "").strip() or None
+    if explicit and not _is_setting(name, explicit):
+        value, source = explicit, "explicit"
+    elif env and not explicit:
+        value, source = env, "env"
+    else:
+        # the GUI hands its Settings path on as an explicit one: still a choice
+        # among copies, not an order
+        value, source = (explicit or _gui_setting(name)), "setting"
+    out = {"path": None, "source": None, "configured": value, "error": None, "note": None,
+           "pinned": False}
+    if source != "setting":
+        # A path set on purpose by a program or the environment runs as it is.
+        out.update(source=source, pinned=True)
+        hit = _path_candidate(name, value)
+        if hit:
+            out["path"] = hit
+        else:
+            out["error"] = str(_not_found_at(name, value, env_var if source == "env" else None)
+                               ).splitlines()[0]
+        return out
+    hit = _path_candidate(name, value) if value else None
+    if hit and _gui_pinned(name):
+        out.update(path=hit, source="setting", pinned=True)
+        return out
+    path, found = _discover_with_source(name, hit)
+    out.update(path=path, source=found)
+    if value and not hit:
+        out["note"] = _stale_setting_text(name, value, path)
+    elif hit and path and not _same_path(path, hit):
+        out["note"] = _older_setting_text(name, hit, path)
+    return out
+
+
+# How long a choice is taken as it is before the copies are looked at again
+# (cheap: a few file sizes and times; a release is read once per file).
+_CHOICE_TTL_S = 5.0
+# The notes already logged, so each is said once per process.
+_NOTES_LOGGED: set = set()
+
+
+def _fingerprint(name: str, setting: str | None) -> tuple:
+    """What a choice depends on that can change on disk: TurboADB's own copies
+    and the Settings path's file, each with its size and time."""
+    paths = [p for p, _s in _turboadb_copies(name)]
+    hit = _path_candidate(name, setting) if setting else None
+    if hit:
+        paths.append(hit)
+    out = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+            out.append((os.path.normcase(path), st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((os.path.normcase(path), None, None))
+    return tuple(out)
+
+
+def _log_choice(name: str, choice: dict) -> None:
+    """Say, once each, why the copy that runs is not the one asked for."""
+    note = choice.get("note")
+    if note and (name, note) not in _NOTES_LOGGED:
+        _NOTES_LOGGED.add((name, note))
+        _log.warning("%s", note)
+    if choice.get("path") and choice.get("source") in ("bundled", "path", "sdk"):
+        _log_fallback(name, choice["path"], choice["source"])
+
+
 def stale_setting_note(name: str = "adb") -> str | None:
     """The warning :func:`find_adb` / :func:`find_scrcpy` log when the Settings
     path of *name* names no executable and they use another copy, or None when
@@ -555,88 +668,65 @@ def stale_setting_note(name: str = "adb") -> str | None:
     setting = _gui_setting(name)
     if not setting or _path_candidate(name, setting):
         return None
-    return _stale_setting_text(name, setting, _discover(name))
+    return _stale_setting_text(name, setting, _discover_with_source(name)[0])
 
 
-def _search(name: str, explicit, env, setting, env_var: str | None = None) -> str | None:
-    """The first configured value decides: *explicit*, else *env*, else the
-    Settings path.  An explicit or environment path that names no executable
-    raises; a stale Settings path is logged and the other copies are searched."""
-    if explicit:
-        value, source = explicit, "explicit"
-    elif env:
-        value, source = env, "env"
-    else:
-        value, source = setting, "setting"
-    if value:
-        hit = _path_candidate(name, value)
-        if hit:
-            return hit
-        if source == "explicit" and _is_setting(name, value):
-            source = "setting"
-        if source != "setting":
-            raise _not_found_at(name, value, env_var if source == "env" else None)
-    found = _discover(name)
-    if value:
-        _log.warning("%s", _stale_setting_text(name, value, found))
-    return found
-
-
-def _resolve(name: str, explicit, env_var: str) -> str | None:
-    env = (os.environ.get(env_var) or "").strip() or None
-    # The GUI setting only matters when nothing more specific was given, so it
-    # is read (from the settings module's in-memory cache) only in that case.
-    setting = None if (explicit or env) else _gui_setting(name)
+def _resolve(name: str, explicit) -> dict:
+    """:func:`_choose`, kept for a few seconds per question (explicit path,
+    environment variable, Settings path and pin), then looked at again when
+    TurboADB's copies or the Settings copy changed on disk: an update another
+    process installed is used from the next start, without a restart."""
+    env = (os.environ.get(_ENV_VARS[name]) or "").strip() or None
+    setting = _gui_setting(name)
+    pinned = _gui_pinned(name)
     # Every input that influences the answer is part of the key: changing the
     # env var or the GUI setting must not return a stale cached path.
-    cache_key = (name, explicit, env, setting)
+    cache_key = (name, explicit, env, setting, pinned)
+    now = time.monotonic()
     cached = _CACHE.get(cache_key)
-    if cached and os.path.isfile(cached):
-        return cached
-    found = _search(name, explicit, env, setting, env_var)
-    if found:
+    if cached:
+        choice, when, prints = cached
+        if choice.get("path") and os.path.isfile(choice["path"]):
+            if now - when < _CHOICE_TTL_S:
+                return dict(choice)
+            if _fingerprint(name, setting) == prints:
+                _CACHE[cache_key] = (choice, now, prints)
+                return dict(choice)
+    prints = _fingerprint(name, setting)
+    choice = _choose(name, explicit)
+    _log_choice(name, choice)
+    if choice.get("path"):
         if len(_CACHE) >= _CACHE_MAX:
             _CACHE.clear()
-        _CACHE[cache_key] = found
-    return found
+        _CACHE[cache_key] = (choice, now, prints)
+    return dict(choice)
+
+
+def _found_or_raise(name: str, explicit) -> str | None:
+    """The path :func:`_resolve` chose; an explicit or environment path that
+    names no executable raises (a different adb would restart the server the
+    chosen one started)."""
+    choice = _resolve(name, explicit)
+    if choice.get("error"):
+        env_var = _ENV_VARS[name]
+        raise _not_found_at(name, choice["configured"],
+                            env_var if choice.get("source") == "env" else None)
+    return choice.get("path")
 
 
 def locate(name: str, explicit: str | None = None) -> dict:
     """Which copy of *name* TurboADB runs, and why, without raising:
-    ``{"path", "source", "configured", "error", "note"}``.
+    ``{"path", "source", "configured", "error", "note", "pinned"}``.
 
     *source* is a key of :data:`SOURCE_TEXT` (``"env"``, ``"setting"``,
     ``"winget"``, ``"turboadb"``, ``"path"`` …).  *error* says why a path set on
-    purpose is not used (``path`` is None then); *note* that the Settings
-    path names nothing and another copy is used.  The same decision as
-    :func:`find_adb` / :func:`find_scrcpy`."""
-    env_var = "TURBOADB_ADB" if name == "adb" else "TURBOADB_SCRCPY"
-    env = (os.environ.get(env_var) or "").strip() or None
-    setting = None if (explicit or env) else _gui_setting(name)
-    if explicit:
-        value, source = explicit, "explicit"
-    elif env:
-        value, source = env, "env"
-    else:
-        value, source = setting, "setting"
-    out = {"path": None, "source": None, "configured": value, "error": None, "note": None}
-    if value:
-        if source == "explicit" and _is_setting(name, value):
-            source = "setting"
-        hit = _path_candidate(name, value)
-        if hit:
-            out.update(path=hit, source=source)
-            return out
-        if source != "setting":
-            out["source"] = source
-            out["error"] = str(_not_found_at(name, value, env_var if source == "env" else None)
-                               ).splitlines()[0]
-            return out
-    path, found = _discover_with_source(name)
-    out.update(path=path, source=found)
-    if value:
-        out["note"] = _stale_setting_text(name, value, path)
-    return out
+    purpose is not used (``path`` is None then); *note* why the Settings path
+    does not run: it names nothing, or another copy is newer.  *pinned* is
+    True for a copy that runs because it was set on purpose (an explicit
+    path, ``TURBOADB_ADB`` / ``TURBOADB_SCRCPY``, or the Settings path with
+    "Use exactly this copy"), whatever else is newer.  The same decision as
+    :func:`find_adb` / :func:`find_scrcpy`, read now."""
+    return _choose(name, explicit)
 
 
 def all_copies(name: str) -> list:
@@ -672,11 +762,13 @@ def all_copies(name: str) -> list:
 def find_adb(explicit: str | None = None) -> str:
     """Return an absolute path to ``adb`` or raise a guided ADBNotFoundError.
 
-    Precedence: *explicit* > ``TURBOADB_ADB`` > GUI setting > TurboADB's own
-    copy (winget's or its tools folder's, the newer release) > bundled tools >
-    ``PATH`` > SDK locations. Does not modify the process environment.
+    Precedence: *explicit* > ``TURBOADB_ADB`` > the newest release of the
+    Settings path's adb and TurboADB's own copies (winget's, its tools
+    folder's; the Settings one alone when "Use exactly this copy" is ticked)
+    > bundled tools > ``PATH`` > SDK locations.  Does not modify the process
+    environment.
     """
-    path = _resolve("adb", explicit, "TURBOADB_ADB")
+    path = _found_or_raise("adb", explicit)
     if path:
         return path
     raise ADBNotFoundError(
@@ -690,8 +782,9 @@ def find_adb(explicit: str | None = None) -> str:
 
 
 def find_scrcpy(explicit: str | None = None) -> str:
-    """Return an absolute path to ``scrcpy`` or raise a guided ADBNotFoundError."""
-    path = _resolve("scrcpy", explicit, "TURBOADB_SCRCPY")
+    """Return an absolute path to ``scrcpy`` or raise a guided ADBNotFoundError
+    (the same order as :func:`find_adb`)."""
+    path = _found_or_raise("scrcpy", explicit)
     if path:
         return path
     raise ADBNotFoundError(

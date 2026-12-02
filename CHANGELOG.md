@@ -3,6 +3,87 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 6.7.0
+
+### Changed
+
+- **The newest adb and scrcpy run, also over a path set in Settings.** A path
+  in Settings › Tools used to run as it was, so an update of TurboADB's own
+  copy never took effect and an older scrcpy kept running. Now the newest
+  release of that copy and TurboADB's own (its tools folder's, winget's) runs,
+  read from the executables; the Settings one wins a tie. Settings › Tools ›
+  **Use exactly this copy** keeps the Settings one whatever else is newer (and
+  the automatic update then leaves it alone). Why the Settings copy does not run
+  is logged once and shown by `turboadb version` / `tools status` (`note`,
+  `pinned`). `TURBOADB_ADB` / `TURBOADB_SCRCPY` still run as they are.
+- **A device tab starts the scrcpy Settings names now.** A tab kept the scrcpy
+  path it was opened with, so after Settings named another one its screen went
+  on starting the old scrcpy while `turboadb audio` used the new one. Every
+  screen start now asks which scrcpy runs. A changed tool path is logged as
+  "scrcpy path" (it read "screen options"), with the copy that runs from the
+  next start.
+- **A head unit's screen forwards its sound.** Compatibility mode, on by itself
+  for head units, forwarded audio only for the source "Car playback
+  (automotive)"; with the default source ("Whole device output") a screen had no
+  sound and said nothing. On a head unit (automotive, or in Compatibility mode)
+  the device's sound is now captured as car playback, exactly
+  `--audio-source=playback --audio-dup --require-audio --audio-buffer=50`; the
+  microphone and the other sources are used as chosen. Every start says in the
+  log what audio it asked scrcpy for, with the arguments, or why it has none. A
+  device that refuses audio still gets its screen without it.
+
+### Fixed
+
+- **scrcpy updates where GitHub's API is blocked or its limit is used up.**
+  Only `api.github.com` was asked, and a corporate network that shares GitHub's
+  limit for unsigned requests (60 an hour) among everyone, or blocks that host,
+  left scrcpy at its old release with "could not reach scrcpy's GitHub
+  releases". scrcpy's newest release is now also read from github.com's release
+  page, whose redirect names it; the zip and `SHA256SUMS.txt` are downloaded
+  from that release's own addresses and verified as before. After GitHub says
+  when its limit resets, its API is not asked again before then.
+- **The Windows network settings.** On Windows, what Python's own client cannot
+  reach (a proxy from a configuration script or automatic detection, a proxy
+  that asks for this account's sign-in) is read once more the way Windows goes
+  out: Windows PowerShell's .NET client with the system proxy, signed in to as
+  this Windows account; no password is handled. For Google's list, scrcpy's
+  release and the downloads. Off with `TURBOADB_SYSTEM_FETCH=0`.
+- **winget is the other way to update.** Where winget is installed, a copy that
+  came from winget (`Google.PlatformTools`, `Genymobile.scrcpy`) is updated by
+  winget when winget has the newest release, and so is a tool whose newest
+  release Google or GitHub could not name (GitHub's API limit used up, say).
+  When winget fails and Google / GitHub answered, their download is used. The
+  update says where it came from (`via`: `google`, `github`, `winget`), what
+  each source named as the newest (`latest_by_source`) and why one could not
+  (`source_errors`), with a `note` such as "GitHub: … - updated through
+  winget"; `tools status` shows the same. `update` accepts winget's agreements
+  as it updates; the automatic update never does, and never runs winget while
+  the adb server runs from the copy winget would replace.
+- **`turboadb tools doctor`** says why updates can or cannot reach Google and
+  GitHub from a PC, reading only: for GitHub's API, scrcpy's release page, the
+  host GitHub serves release files from and Google's platform-tools list, the
+  name lookup, a direct connection to port 443, the TLS handshake and its
+  certificate, the answer to Python's client and to the Windows network
+  settings (status, GitHub's API requests left and when they reset, the proxy
+  used), the proxy settings (environment, WinINET with its configuration
+  script, WinHTTP), winget, and a verdict. `--json` for a program.
+- **Why an update could not find the newest release is said**: an HTTP status,
+  GitHub's limit and when it resets, a proxy that asks for a sign-in, a name
+  that could not be looked up, a certificate a proxy replaced, a timeout, for
+  each way tried. In the update's result (`error`), in the adb & scrcpy window,
+  and in `turboadb tools status` (`latest_error`; `error` carries it too when
+  the copy itself is fine).
+- **An embedded screen that stays black is started again once.** scrcpy reached
+  the device and its window was embedded, yet no picture came (the start with
+  the log panel open on a head unit): the screen counted as started and was
+  left black. After 8 s without a picture it is started again, once; a screen
+  still black after that is left running, said once.
+- **scrcpy's log is kept when a screen goes wrong**: a screen that stayed black,
+  a start that showed no window, and a screen that ended by itself (the device
+  went away, scrcpy stopped). The copy goes to `~/.turboadb/logs` (the newest
+  10) and the log line names it; the session logs themselves are deleted when
+  the next screen starts.
+
 ## 6.6.0
 
 ### New

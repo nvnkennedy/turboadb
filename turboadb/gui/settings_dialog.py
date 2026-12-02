@@ -324,14 +324,28 @@ class SettingsDialog(QDialog):
         self.adb_path.setPlaceholderText("blank = TurboADB's newest copy (kept up to date)")
         self.scrcpy_path.setPlaceholderText("blank = TurboADB's newest copy (kept up to date)")
         self.ffmpeg_path.setPlaceholderText("blank = download once / use PATH (Webcam tab)")
+        pin_tip = (
+            "Run exactly the copy named here, even while a newer one is on this PC "
+            "(TurboADB's own, kept up to date). Unticked, the newest of the two runs."
+        )
+        self.adb_path_pinned = QCheckBox("Use exactly this copy")
+        self.adb_path_pinned.setChecked(bool(self.cfg.get("adb_path_pinned", False)))
+        self.adb_path_pinned.setToolTip(pin_tip)
+        self.scrcpy_path_pinned = QCheckBox("Use exactly this copy")
+        self.scrcpy_path_pinned.setChecked(bool(self.cfg.get("scrcpy_path_pinned", False)))
+        self.scrcpy_path_pinned.setToolTip(pin_tip)
         f.addRow("adb path", _browse_row(self.adb_path, self))
+        f.addRow("", self.adb_path_pinned)
         f.addRow("scrcpy path", _browse_row(self.scrcpy_path, self))
+        f.addRow("", self.scrcpy_path_pinned)
         f.addRow("ffmpeg path", _browse_row(self.ffmpeg_path, self))
         f.addRow(
             "",
             _hint(
-                "Leave blank to let TurboADB find, download and update each tool. A path set "
-                "here is used as it is and never updated. ffmpeg powers the Webcam tab."
+                "Leave blank to let TurboADB find, download and update each tool. With a path "
+                "set here, the newest release of that copy and TurboADB's own runs, so an "
+                "update still takes effect; tick \"Use exactly this copy\" to run the one named "
+                "here whatever else is newer. ffmpeg powers the Webcam tab."
             ),
         )
         return w
@@ -584,7 +598,9 @@ class SettingsDialog(QDialog):
                 "term_font_size": self.font_size.value(),
                 "android_shell_pty": self.android_pty.isChecked(),
                 "adb_path": self.adb_path.text().strip(),
+                "adb_path_pinned": self.adb_path_pinned.isChecked(),
                 "scrcpy_path": self.scrcpy_path.text().strip(),
+                "scrcpy_path_pinned": self.scrcpy_path_pinned.isChecked(),
                 "ffmpeg_path": self.ffmpeg_path.text().strip(),
                 "screen_backend": self.screen_backend.currentData(),
                 "scrcpy_max_size": self.max_size.value(),

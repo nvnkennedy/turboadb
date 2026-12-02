@@ -32,7 +32,7 @@ options, straight from the installed version.
 ## Getting started
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.6.0/turboadb-6.6.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl
 turboadb doctor                                   # are adb and scrcpy available?
 turboadb tools status                             # which adb / scrcpy run, and are they the newest?
 turboadb devices                                  # what's attached
@@ -124,6 +124,7 @@ step failed), and `logcat` streams plain lines.
 | `TURBOADB_ADB` | Path to the adb executable to use. A path that names no adb is an error (exit 3), never a reason to use or download another one. |
 | `TURBOADB_SCRCPY` | Path to the scrcpy executable to use (the same rule). |
 | `TURBOADB_AUTO_FETCH=0` | Never install or update adb / scrcpy automatically (offline, CI or locked-down machines); `turboadb update` still works. |
+| `TURBOADB_SYSTEM_FETCH=0` | On Windows, never read Google's or GitHub's pages through the Windows network settings (Windows PowerShell with the system proxy, also one from a configuration script, and this account's sign-in to it); only Python's own client. |
 | `TURBOADB_AUDIO_PIPE=0` | `turboadb audio`: scrcpy records to a file TurboADB reads as it grows, not into a pipe. |
 | `ANDROID_ADB_SERVER_PORT` | adb's own variable: moves the local adb server off port 5037. TurboADB follows it everywhere the default port applies (its server checks, the device list and `--adb-port 5037`). |
 | `VISUAL`, `EDITOR` | The editor `turboadb edit` opens. |
@@ -189,24 +190,50 @@ TurboADB can always write to (also when it runs inside another program,
 whose own folder may be read-only). The new copy is swapped in
 while the adb server keeps running, so no device is dropped: the server runs
 the new adb from its next start, every new adb command and every new scrcpy at
-once. The newest copy TurboADB has (its tools folder's or winget's) is the one
-it runs; an older one is never used. A release older than the one installed is
-never installed.
+once. The newest copy is the one that runs: of TurboADB's own (its tools
+folder's, winget's) and the one a path in Settings › Tools names, the newest
+release, so an update takes over from an older copy chosen in Settings (and a
+newer one chosen there runs instead of TurboADB's). Settings › Tools › "Use
+exactly this copy" keeps the Settings one whatever else is newer. A release
+older than the one installed is never installed.
+
+scrcpy's newest release is read from GitHub's API, and where that is blocked or
+its limit for the network is used up, from github.com's release page (its
+redirect names the release; the zip and `SHA256SUMS.txt` are downloaded from
+the release's own addresses). On Windows, what Python's own client cannot
+reach is read once more through the Windows network settings: the system
+proxy, also one from a configuration script or automatic detection, signed in
+to as this Windows account (off with `TURBOADB_SYSTEM_FETCH=0`). When neither
+answers, the reason is said: an HTTP status, GitHub's limit and when it resets,
+a proxy that asks for a sign-in, a name that could not be looked up, a
+certificate a proxy replaced, a timeout.
+
+**winget** (Windows, where winget is installed) is the other way: when the copy
+that runs came from winget (`Google.PlatformTools`, `Genymobile.scrcpy`) and
+winget has the newest release, or when Google / GitHub could not say which
+release is the newest, the update goes through winget (`winget install --id …
+--exact`, which also updates), then the newest copy runs as always. When winget
+fails and Google / GitHub answered, their download is used instead. `update`
+accepts winget's agreements as it updates (it is what you asked for); the
+automatic update never does, and never runs winget while the adb server runs
+from the copy winget would replace. winget downloads scrcpy from GitHub too,
+so it helps when GitHub's API is the problem, not when GitHub itself is blocked.
 
 TurboADB does the same by itself **once a day** (an hour later after a check
 that could not reach Google or GitHub): the window at start and every hour
 (also embedded in another program), and `scrcpy` and `audio` before they start.
 Off with Settings › Tools › "Keep adb and scrcpy up to date by themselves", or
 `TURBOADB_AUTO_FETCH=0`. A tool whose path is set on purpose (`TURBOADB_ADB`,
-`TURBOADB_SCRCPY`, Settings › Tools) is not updated by itself; `update` still
-updates TurboADB's own copy and says that the chosen path is used instead.
+`TURBOADB_SCRCPY`, or Settings › Tools with "Use exactly this copy") is not
+updated by itself; `update` still updates TurboADB's own copy and says that the
+chosen path is used instead.
 
 | Option | Meaning |
 |---|---|
 | `TOOL` | `adb`, `scrcpy` or `all` (default). |
 | `--check` | Only say whether a newer release exists; download nothing. |
 | `--force` | Download and install it again even when it is the newest. |
-| `--json` | One event per line: `{"event": "checking", "tool"}`, `{"event": "progress", "tool", "stage": "download", "percent"}` (every 5 %) and `{"event": "progress", "tool", "stage": "install"}`, then `{"event": "result", "tool", "state", "before", "after", "latest", "path", "source", "pinned", "error", …}` and at the end `{"event": "done", "ok"}`. `state` is `updated`, `up-to-date`, `update-available` and `missing` (with `--check`), `unknown`, `failed`, `busy` or `not-downloadable`. |
+| `--json` | One event per line: `{"event": "checking", "tool"}`, `{"event": "progress", "tool", "stage": "download", "percent"}` (every 5 %) and `{"event": "progress", "tool", "stage": "install"}`, then `{"event": "result", "tool", "state", "before", "after", "latest", "path", "source", "pinned", "error", "via", "latest_by_source", "source_errors", "note", …}` (`via`: where the update came from, `google`, `github` or `winget`; `latest_by_source`: the newest each source named, `null` when it could not say; `source_errors`: why, per source; `note`: e.g. "GitHub: … - updated through winget") and at the end `{"event": "done", "ok"}`. `state` is `updated`, `up-to-date`, `update-available` and `missing` (with `--check`), `unknown`, `failed`, `busy` or `not-downloadable`. |
 
 Exit code `1` when an update failed or the newest release could not be read
 (the copy that works is kept, and the reason is printed).
@@ -225,7 +252,7 @@ is and where it came from.
 | Option | Meaning |
 |---|---|
 | `TOOL` | `adb`, `scrcpy`, `turboadb` or `all` (default). |
-| `--json` | `{"version", "path", "source", "error"}` (for `all`: one per tool). |
+| `--json` | `{"version", "path", "source", "error", "pinned", "note"}` (for `all`: one per tool). `pinned`: it runs because it was set on purpose, whatever else is newer; `note`: why the Settings path's copy does not run (it names nothing, or another copy is newer). |
 
 Exit code `3` when a tool is not found.
 
@@ -244,11 +271,30 @@ update (on or off, the last check, the next).
 | Option | Meaning |
 |---|---|
 | `status --check` | Ask Google and GitHub for the newest releases now (otherwise what the last check found). |
-| `--json` | The whole report as one object: `turboadb`, `auto_update` (`enabled`, `why_off`, `interval_hours`, `last_check`, `next_check`), `adb_server` (`port`, `running`, `version`, `executable`, `same_as_adb`), and `tools`, a list with one object per tool (also as `adb` and `scrcpy`): `name`, `path`, `source`, `version`, `latest`, `state` (`up-to-date`, `update-available`, `older-in-use`: a path set on purpose while a newer one is out or on the PC, `not-found`, `unknown`: the newest not read yet, `not-downloadable`), `error`, and `copies` (every copy found: `path`, `source`, `version`, `in_use`, `relation`). |
+| `--json` | The whole report as one object: `turboadb`, `auto_update` (`enabled`, `why_off`, `interval_hours`, `last_check`, `next_check`), `adb_server` (`port`, `running`, `version`, `executable`, `same_as_adb`), and `tools`, a list with one object per tool (also as `adb` and `scrcpy`): `name`, `path`, `source`, `version`, `latest`, `state` (`up-to-date`, `update-available`, `older-in-use`: a path set on purpose while a newer one is out or on the PC, `not-found`, `unknown`: the newest not read yet, `not-downloadable`), `pinned`, `note`, `error` (why the copy can't run, else why the newest release could not be read), `latest_error` (why the newest release could not be read), `latest_by_source` and `source_errors` (each source's newest and why one could not say), `via` (where an update would come from), `winget` (whether this PC has it), and `copies` (every copy found: `path`, `source`, `version`, `in_use`, `relation`). |
+
+`turboadb tools doctor`: why updates can or cannot reach Google and GitHub from
+this PC. It reads only. For GitHub's API, scrcpy's release page, the host GitHub
+serves release files from (followed from a real release file) and Google's
+platform-tools list, one line per step: the name lookup, a direct TCP connection
+to port 443, the TLS handshake (whose certificate: a proxy that inspects HTTPS
+shows here), the answer to Python's own client and to the Windows network
+settings (HTTP status, GitHub's API requests left and when they reset, the proxy
+each went through); then the proxy settings (environment, Python, WinINET with
+its configuration script, WinHTTP; no password is shown), winget, and a verdict
+("GitHub's API limit for this network is used up until 14:05", "the proxy asks
+for a sign-in", "the name can't be looked up"…). Exit code `1` when adb or
+scrcpy can't be updated from here by any way. `--json`: `targets` (each with
+`what`, `host`, `url`, `steps`), `checks` (one row per step: `host`, `step`
+`dns` / `tcp` / `tls` / `python` / `windows`, `ok`, `detail`, `ms`, and `status`,
+`ratelimit_remaining`, `ratelimit_reset`, `proxy`, `location` where there are),
+`proxy`, `winget`, `verdict` (lines) and `ok`.
 
 ```bash
 turboadb tools status
 turboadb tools status --check --json
+turboadb tools doctor
+turboadb tools doctor --json
 ```
 
 ### `turboadb self-update`

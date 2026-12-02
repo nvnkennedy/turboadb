@@ -157,6 +157,8 @@ class _ToolCard(QFrame):
             rows.append(("in use", html.escape(r["error"])))
         if r.get("latest"):
             rows.append(("newest", html.escape(r["latest"])))
+        elif r.get("latest_error"):
+            rows.append(("newest", html.escape(f"not known: {r['latest_error']}")))
         if server is not None:
             if server.get("running"):
                 what = f"adb {server['version']}" if server.get("version") else "adb"
@@ -169,8 +171,9 @@ class _ToolCard(QFrame):
             rows.append(("note", html.escape(r["note"])))
         if state == "older-in-use":
             rows.append(("note", html.escape(
-                "its path is set on purpose (Settings > Tools or TURBOADB_"
-                + self.tool.upper() + "); clear it to use the newest")))
+                "it runs because it is set on purpose (Settings > Tools with \"Use exactly "
+                "this copy\", or TURBOADB_" + self.tool.upper() + "); untick or clear it to "
+                "run the newest")))
         for other in r.get("others") or []:
             relation = {"older": "older, not used", "same": "same release, not used",
                         "newer": "newer, not used"}.get(other.get("relation"), "not used")
@@ -198,6 +201,10 @@ class _ToolCard(QFrame):
         state = result.get("state")
         if state in ("failed", "unknown", "busy"):
             self.error.setText(f"✖ not updated: {result.get('error')}. The copy in use still works.")
+            self.error.show()
+        elif state in ("updated", "up-to-date") and result.get("note"):
+            # updated, but not from where it usually comes (GitHub said no: winget)
+            self.error.setText(f"✔ {result['note']}")
             self.error.show()
         elif state == "updated":
             self.error.hide()

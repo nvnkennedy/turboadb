@@ -23,7 +23,9 @@ def adb_setting(monkeypatch, tmp_path):
     monkeypatch.delenv("TURBOADB_ADB", raising=False)
     other = tmp_path / ("adb.exe" if os.name == "nt" else "adb")
     other.write_text("")
-    monkeypatch.setattr(tools, "_discover", lambda name: str(other))
+    # TurboADB's own copy; a Settings adb that exists competes with it
+    monkeypatch.setattr(tools, "_discover_with_source", lambda name, setting=None:
+                        (setting, "setting") if setting else (str(other), "turboadb"))
     tools.clear_tools_cache()
 
     def use(path):

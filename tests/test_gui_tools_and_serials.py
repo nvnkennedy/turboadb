@@ -162,14 +162,67 @@ def test_car_playback_is_the_head_units_configuration_in_compat_mode(panel):
     assert _audio(opts) == list(AUTOMOTIVE_AUDIO_ARGS)
 
 
-def test_other_sources_stay_off_in_compat_mode(panel):
+def _pick_source(panel, source):
+    panel._opt["audio_source"] = source
+    if "cmb_audio_source" in panel.__dict__:
+        panel.cmb_audio_source.setCurrentIndex(panel.cmb_audio_source.findData(source))
+
+
+@pytest.mark.parametrize("source", ["output", "playback"])
+def test_the_devices_sound_is_car_playback_on_a_head_unit(panel, source):
+    """The bench: audio on, the default "output" source, Compatibility mode,
+    and no sound at all: that start asked scrcpy for none.  The device's
+    sound on a head unit is captured the one way that works there."""
     from turboadb import ScrcpyOptions
 
-    panel._opt["audio_source"] = "output"
-    if "cmb_audio_source" in panel.__dict__:
-        panel.cmb_audio_source.setCurrentIndex(panel.cmb_audio_source.findData("output"))
+    _pick_source(panel, source)
+    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
+    assert _audio(opts) == list(AUTOMOTIVE_AUDIO_ARGS)
+    panel._opt["compat"] = False  # an automotive device without compat: the same
+    assert _audio(panel._apply_audio_options(ScrcpyOptions(), compat=False)) == list(
+        AUTOMOTIVE_AUDIO_ARGS)
+    assert panel._audio_line(opts) == (
+        "[INFO] audio: car playback (" + " ".join(AUTOMOTIVE_AUDIO_ARGS) + ")")
+
+
+def test_another_source_is_used_as_chosen_in_compat_mode(panel):
+    from turboadb import ScrcpyOptions
+
+    _pick_source(panel, "mic")
+    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
+    assert "--audio-source=mic" in _audio(opts) and "--no-audio" not in _audio(opts)
+
+
+def test_a_start_says_why_it_has_no_audio(panel):
+    from turboadb import ScrcpyOptions
+
+    panel._opt["audio"] = False
     opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
     assert _audio(opts) == ["--no-audio"]
+    assert panel._audio_line(opts).startswith("[INFO] audio: off (audio is off")
+    panel._opt["audio"] = True
+    opts = panel._apply_audio_options(ScrcpyOptions(), allow_audio=False, compat=True)
+    assert panel._audio_line(opts) == "[INFO] audio: off (this view has no audio of its own)"
+
+
+def test_a_phone_keeps_its_source(qapp):
+    """Only a head unit (automotive, or in Compatibility mode, which is for
+    head units) has its sound captured as car playback."""
+    from turboadb import ScrcpyOptions
+    from turboadb.gui import settings as settings_mod
+    from turboadb.gui.mirror_panel import MirrorPanel
+
+    settings_mod.update({"scrcpy_audio": True, "scrcpy_audio_source": "output"})
+    phone = MirrorPanel(_Handler(), {"name": "phone"}, automotive=False,
+                        dispatcher=_NullDispatcher())
+    try:
+        opts = phone._apply_audio_options(ScrcpyOptions(), compat=False)
+        assert "--audio-source=output" in _audio(opts)
+        assert "--require-audio" not in _audio(opts)
+    finally:
+        phone._scrcpy = None
+        phone.close_panel()
+        phone.close()
 
 
 def test_a_device_that_refuses_audio_gets_its_screen_without(panel, monkeypatch):
@@ -236,7 +289,16 @@ def test_an_older_copy_set_on_purpose_is_said(tools_win):
                                   source_text="Settings > Tools path"))
     adb = tools_win.cards["adb"]
     assert adb.pill.text() == "an older copy runs"
-    assert "clear it to use the newest" in adb.lines.text()
+    assert "Use exactly this copy" in adb.lines.text()
+    assert "untick or clear it to run the newest" in adb.lines.text()
+
+
+def test_why_the_newest_is_not_known_is_shown(tools_win):
+    report = _report(state="unknown")
+    report["scrcpy"]["latest"] = None
+    report["scrcpy"]["latest_error"] = "api.github.com: HTTP 403 Forbidden"
+    tools_win.show_report(report)
+    assert "not known: api.github.com: HTTP 403 Forbidden" in tools_win.cards["scrcpy"].lines.text()
 
 
 def test_nothing_is_offered_where_no_tool_can_be_downloaded(tools_win):

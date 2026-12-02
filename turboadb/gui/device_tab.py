@@ -120,8 +120,10 @@ def _boxed_banner(lines) -> str:
 def config_from_session(s: dict) -> ADBConfig:
     s = normalize_session(s)
     adb_path = gui_adb_path()
-    st = settings_mod.load()
-    scrcpy_path = st.get("scrcpy_path") or None
+    # No scrcpy path here: every screen start asks find_scrcpy, which reads
+    # Settings then.  A path kept here from when the tab opened went on
+    # starting the old scrcpy after Settings named another one.
+    scrcpy_path = None
     if s.get("type") == "network":
         return ADBConfig(
             host=s.get("host", ""),

@@ -39,6 +39,7 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 
+from . import netfetch
 from .exceptions import ADBError, ADBNotFoundError
 from .tools import (  # noqa: F401  (_exe re-exported for existing importers)
     ADB_DOWNLOAD,
@@ -202,14 +203,61 @@ def _with_retries(action, tries: int = _DOWNLOAD_TRIES):
 def _download(url: str, dest: str, on_progress=None, tries: int = _DOWNLOAD_TRIES) -> None:
     try:
         _with_retries(lambda: _download_once(url, dest, on_progress), tries)
+        return
     except Exception as exc:
-        if not _worth_retrying(exc):
-            raise
-        host = urllib.parse.urlparse(url).hostname or "the download server"
+        first = exc
+    host = urllib.parse.urlparse(url).hostname or "the download server"
+    if not netfetch._server_answered(first) and netfetch.system_fetch_supported():
+        # Python's client got no answer: a proxy that needs a configuration
+        # script or this account's sign-in lets Windows' own client through.
+        try:
+            resp = netfetch.system_fetch(url, dest, timeout=120, total_timeout=1800)
+            if 200 <= resp.status < 300:
+                _tell(on_progress, 100)
+                return
+            second = f"HTTP {resp.status}"
+        except netfetch.FetchError as exc:
+            second = str(exc)
         raise ServerDidNotAnswer(
-            f"{host} did not answer ({exc}), after {max(1, tries)} tries. Nothing was "
-            "changed, and a copy you already have still works. Try again in a while."
-        ) from exc
+            f"{netfetch.describe_error(first, url)}; through the Windows network settings: "
+            f"{second}. Nothing was changed, and a copy you already have still works."
+        ) from first
+    if not _worth_retrying(first):
+        raise first
+    raise ServerDidNotAnswer(
+        f"{host} did not answer ({first}), after {max(1, tries)} tries. Nothing was "
+        "changed, and a copy you already have still works. Try again in a while."
+    ) from first
+
+
+def _read_url(url: str, timeout: float = 30, tries: int = _DOWNLOAD_TRIES) -> bytes:
+    """*url*'s body (a small file: a list, a checksum file): Python's client,
+    asked again after a server's bad moment, then the Windows network
+    settings when that got no answer.  Raises :class:`netfetch.FetchError`
+    (why, in words) when neither way could read it."""
+    def once():
+        req = urllib.request.Request(url, headers=_UA)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    try:
+        return _with_retries(once, tries)
+    except Exception as exc:
+        first = exc
+    first_text = netfetch.describe_error(first, url)
+    if netfetch._server_answered(first) or not netfetch.system_fetch_supported():
+        raise netfetch.FetchError(first_text,
+                                  status=getattr(first, "code", None)) from first
+    try:
+        resp = netfetch.system_fetch(url, timeout=timeout)
+    except netfetch.FetchError as exc:
+        raise netfetch.FetchError(
+            f"{first_text}; through the Windows network settings: {exc}") from exc
+    if 200 <= resp.status < 300:
+        return resp.body
+    raise netfetch.FetchError(
+        f"{first_text}; through the Windows network settings: HTTP {resp.status}",
+        status=resp.status)
 
 
 def _download_once(url: str, dest: str, on_progress=None) -> None:
@@ -651,13 +699,24 @@ def manual_update_steps(tool: str) -> str:
 
 def winget_latest(tool: str) -> str | None:
     """The newest version of *tool* winget can install, or None if it cannot say."""
+    return winget_show(tool)[0]
+
+
+def winget_show(tool: str, *, accept_source: bool = True) -> tuple:
+    """``(version, why_not)``: the newest version of *tool* winget can install
+    (``winget show``, which installs nothing), or None and why it could not
+    say.  *accept_source* False leaves the winget source's agreement to
+    winget (an automatic update never accepts one by itself)."""
     winget = winget_exe()
     if winget is None:
-        return None
+        return None, "winget is not on this PC"
+    cmd = [winget, "show", "--id", WINGET_PACKAGES[tool], "--exact", "--source", "winget",
+           "--disable-interactivity"]
+    if accept_source:
+        cmd.insert(-1, "--accept-source-agreements")
     try:
         out = subprocess.run(
-            [winget, "show", "--id", WINGET_PACKAGES[tool], "--exact", "--source", "winget",
-             "--accept-source-agreements", "--disable-interactivity"],
+            cmd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -666,10 +725,78 @@ def winget_latest(tool: str) -> str | None:
             timeout=60,
             creationflags=NO_WINDOW,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except subprocess.TimeoutExpired:
+        return None, "winget show did not answer within 60 s"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"winget did not run: {exc}"
     found = _WINGET_VERSION.search(out.stdout or "") if out.returncode == 0 else None
-    return found.group(1) if found else None
+    if found:
+        return found.group(1), None
+    said = [line.strip() for line in (out.stdout or "").splitlines() if line.strip()]
+    code = out.returncode & 0xFFFFFFFF
+    return None, f"winget show: {said[-1] if said else 'no version'} (0x{code:08X})"
+
+
+def _winget_folder(tool: str) -> str | None:
+    """The folder winget's copy of *tool* lives in (with an adb.exe in it for
+    both: platform-tools, and scrcpy's release), or None."""
+    copy = winget_copy(tool)
+    return os.path.dirname(copy) if copy else None
+
+
+def _server_runs_from(folder: str | None) -> bool:
+    """True when the running adb server's adb.exe is in *folder*: winget would
+    have to replace a file the server holds."""
+    if not folder:
+        return False
+    try:
+        from .tools import adb_server_status, local_adb_port
+
+        running = (adb_server_status(local_adb_port()) or {}).get("executable") or ""
+    except Exception:
+        return False
+    if not running:
+        return False
+    return os.path.normcase(os.path.dirname(os.path.abspath(running))) == os.path.normcase(
+        os.path.abspath(folder))
+
+
+def _update_with_winget(tool: str, *, automatic: bool, force: bool, on_progress) -> tuple:
+    """``(path, problem)``: *tool* brought to winget's newest by winget.
+
+    Asked for (Update, ``turboadb update``): winget's install with its
+    agreements accepted, the adb server stopped first and started again when
+    it runs from the copy winget replaces (see :func:`_install_with_winget`).
+    Automatic: no agreement is accepted, and nothing is done when the adb
+    server runs from winget's copy (an update never stops it by itself)."""
+    winget = winget_exe()
+    if winget is None:
+        return None, "winget is not on this PC"
+    if not automatic:
+        try:
+            path = _install_with_winget(tool, winget_copy(tool), force=force,
+                                        on_progress=on_progress)
+        except ADBError as exc:
+            return None, str(exc)
+        return (path, None) if path else (None, "winget could not install it")
+    if _server_runs_from(_winget_folder(tool)):
+        return None, ("the adb server runs from winget's copy, which winget would replace: "
+                      "Update does it (the server is started again)")
+    cmd = [winget, "install", "--id", WINGET_PACKAGES[tool], "--exact", "--source", "winget",
+           "--scope", "user", "--silent", "--disable-interactivity"]
+    try:
+        code, lines = _run_winget(cmd, on_progress)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"winget did not run: {exc}"
+    finally:
+        clear_tools_cache()
+    if code in _WINGET_DONE:
+        _tell(on_progress, 100)
+        return winget_copy(tool), None
+    if code is None:
+        return None, f"winget did not finish within {_WINGET_TIMEOUT_S:.0f} s"
+    said = lines[-1] if lines else "no output"
+    return None, f"winget: {said} (0x{code:08X})"
 
 
 # --------------------------------------------------------------------------- #
@@ -815,30 +942,43 @@ def _github_release(timeout: float = 30) -> tuple:
             cached = json.load(fh)
     except Exception:
         pass
-    headers = dict(_UA)
+    headers = {"Accept": "application/vnd.github+json"}
     if cached and cached.get("etag"):
         headers["If-None-Match"] = cached["etag"]
-    req = urllib.request.Request(SCRCPY_RELEASES_API, headers=headers)
+    blocked = (cached or {}).get("blocked_until")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.load(resp)
-            etag = resp.headers.get("ETag") or ""
+        if isinstance(blocked, (int, float)) and time.time() < blocked:
+            # GitHub said its limit for this network is used up until then:
+            # asking again before that only uses up the next hour's too
+            raise netfetch.FetchError(
+                "api.github.com: GitHub's limit for unsigned requests from this network is "
+                f"used up until {time.strftime('%H:%M', time.localtime(blocked))}",
+                status=403, reset_at=blocked)
+        resp = netfetch.fetch(SCRCPY_RELEASES_API, headers=headers, timeout=timeout)
+        if resp.status == 304:
+            if cached and cached.get("data"):
+                return cached["data"], True  # unchanged since last time
+            raise netfetch.FetchError("api.github.com: HTTP 304 with nothing kept to reuse")
+        data = json.loads(resp.body.decode("utf-8", "replace"))
         try:
             _ensure_tools_dir()
             with open(cache_path, "w", encoding="utf-8") as fh:
-                json.dump({"etag": etag, "data": data}, fh)
+                json.dump({"etag": resp.header("etag") or "", "data": data}, fh)
         except Exception:
             pass
         return data, True
-    except urllib.error.HTTPError as exc:
-        if exc.code == 304 and cached and cached.get("data"):
-            return cached["data"], True  # unchanged since last time
+    except Exception as exc:
+        _LATEST_ERRORS["scrcpy-api"] = netfetch.describe_error(exc, SCRCPY_RELEASES_API)
+        reset = getattr(exc, "reset_at", None)
+        if reset and reset != blocked:
+            try:
+                _ensure_tools_dir()
+                with open(cache_path, "w", encoding="utf-8") as fh:
+                    json.dump(dict(cached or {}, blocked_until=reset), fh)
+            except Exception:
+                pass
         if cached and cached.get("data"):
-            return cached["data"], False  # rate-limited etc. — stale cache
-        raise
-    except Exception:
-        if cached and cached.get("data"):
-            return cached["data"], False
+            return cached["data"], False  # rate-limited, offline… — stale cache
         raise
 
 
@@ -847,6 +987,66 @@ def _github_release_json(timeout: float = 30) -> dict:
     :func:`_github_release`). Use it where a stale body is still useful — for
     picking a download asset — never to answer "is this up to date?"."""
     return _github_release(timeout)[0]
+
+
+# The release page that names the newest release by redirecting to its tag:
+# github.com itself, which a network that blocks or rate-limits GitHub's API
+# (api.github.com) still lets through.
+SCRCPY_LATEST_PAGE = "https://github.com/Genymobile/scrcpy/releases/latest"
+SCRCPY_DOWNLOAD_BASE = "https://github.com/Genymobile/scrcpy/releases/download/"
+_TAG_IN_URL = re.compile(r"/releases/tag/(v?\d+(?:\.\d+)+)/?$")
+
+
+def _release_from_page(timeout: float = 30) -> dict:
+    """scrcpy's newest release read from the redirect of its "latest" release
+    page, in the shape of GitHub's API answer (``tag_name``, ``assets`` with
+    the Windows zips and SHA256SUMS.txt at their published addresses).
+    Raises :class:`netfetch.FetchError` when the page does not answer."""
+    resp = netfetch.fetch(SCRCPY_LATEST_PAGE, timeout=timeout, follow=False)
+    where = resp.header("location") or resp.url or ""
+    match = _TAG_IN_URL.search(where.split("?")[0])
+    if not match:
+        raise netfetch.FetchError(f"github.com: the latest release page named no release "
+                                  f"(HTTP {resp.status} {where or ''})".rstrip())
+    tag = match.group(1)
+    version = tag.lstrip("vV")
+    base = f"{SCRCPY_DOWNLOAD_BASE}{tag}/"
+    names = [f"scrcpy-win64-v{version}.zip", f"scrcpy-win32-v{version}.zip", "SHA256SUMS.txt"]
+    return {"tag_name": tag, "from": "release page",
+            "assets": [{"name": name, "browser_download_url": base + name} for name in names]}
+
+
+def _scrcpy_release(timeout: float = 30) -> tuple:
+    """``(release, authoritative)`` for scrcpy's newest release: GitHub's API
+    (see :func:`_github_release`), else the release page (see
+    :func:`_release_from_page`).  Both ways also go through the Windows
+    network settings when Python's client gets no answer.  Raises
+    :class:`netfetch.FetchError` with both reasons when neither answers."""
+    _LATEST_ERRORS.pop("scrcpy-api", None)
+    _LATEST_ERRORS.pop("scrcpy", None)
+    stale = None
+    try:
+        data, authoritative = _github_release(timeout)
+        if authoritative:
+            return data, True
+        stale = data
+    except Exception:
+        pass
+    try:
+        page = _release_from_page(timeout)
+    except Exception as exc:
+        reasons = [r for r in (_LATEST_ERRORS.get("scrcpy-api"),
+                               netfetch.describe_error(exc, SCRCPY_LATEST_PAGE)) if r]
+        _LATEST_ERRORS["scrcpy"] = "; ".join(reasons)
+        if stale is not None:
+            return stale, False
+        raise netfetch.FetchError(_LATEST_ERRORS["scrcpy"]) from exc
+    if _LATEST_ERRORS.get("scrcpy-api"):
+        _log.info("scrcpy's newest release read from github.com's release page (%s)",
+                  _LATEST_ERRORS["scrcpy-api"])
+    if stale and (stale.get("tag_name") or "").lstrip("vV") == page["tag_name"].lstrip("vV"):
+        return stale, True  # the API's (cached) answer is that release: it has every asset
+    return page, True
 
 
 def _scrcpy_assets() -> tuple:
@@ -860,7 +1060,7 @@ def _scrcpy_assets() -> tuple:
         )
     is64 = platform.machine().endswith("64") or sys.maxsize > 2**32
     want = "win64" if is64 else "win32"
-    data = _github_release_json()
+    data = _scrcpy_release()[0]
     assets = data.get("assets", [])
     sums = next(
         (a["browser_download_url"] for a in assets if a["name"].upper().startswith("SHA256SUMS")),
@@ -881,13 +1081,8 @@ def _verify_sha256(path: str, name: str, sums_url: str) -> None:
     MISMATCH always raises (corrupt or tampered download)."""
     import hashlib
 
-    def fetch():
-        req = urllib.request.Request(sums_url, headers=_UA)
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.read().decode("utf-8", "replace")
-
     try:
-        sums = _with_retries(fetch)
+        sums = _read_url(sums_url).decode("utf-8", "replace")
     except Exception:
         return  # can't fetch the sums — skip check
     expected = None
@@ -1252,13 +1447,13 @@ def _parse_platform_tools_manifest(xml: str, host_os: str) -> dict:
 def latest_adb_archive() -> dict:
     """Google's published platform-tools archive for THIS OS: ``{"version",
     "url", "size", "checksum", "checksum_type"}``, or ``{}`` when the manifest
-    is unreachable. The same fetch answers both "is there a newer adb?" and
-    "what should the downloaded zip hash to?"."""
+    is unreachable (why: :func:`latest_error`). The same fetch answers both
+    "is there a newer adb?" and "what should the downloaded zip hash to?"."""
+    _LATEST_ERRORS.pop("adb", None)
     try:
-        req = urllib.request.Request(PLATFORM_TOOLS_REPO_XML, headers=_UA)
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            xml = resp.read().decode("utf-8", "replace")
-    except Exception:
+        xml = _read_url(PLATFORM_TOOLS_REPO_XML, tries=1).decode("utf-8", "replace")
+    except Exception as exc:
+        _LATEST_ERRORS["adb"] = netfetch.describe_error(exc, PLATFORM_TOOLS_REPO_XML)
         return {}
     try:
         return _parse_platform_tools_manifest(xml, _MANIFEST_HOST_OS[_os_key()])
@@ -1303,12 +1498,19 @@ def installed_scrcpy_version(scrcpy_path: str | None = None) -> str | None:
 def latest_scrcpy_version() -> str | None:
     """The newest published scrcpy version, or None when it could NOT be
     determined (offline, GitHub rate limit). A stale cached release body is not
-    an answer — reporting it as one turned a failed check into "up to date"."""
+    an answer — reporting it as one turned a failed check into "up to date".
+
+    GitHub's API first, then github.com's release page (see
+    :func:`_scrcpy_release`); why neither answered is kept for the update's
+    message (:func:`latest_error`)."""
+    _LATEST_ERRORS.pop("scrcpy", None)
     try:
-        data, authoritative = _github_release()  # ETag-cached, rate-limit friendly
-    except Exception:
+        data, authoritative = _scrcpy_release()  # ETag-cached, rate-limit friendly
+    except Exception as exc:
+        _LATEST_ERRORS.setdefault("scrcpy", netfetch.describe_error(exc, SCRCPY_RELEASES_API))
         return None
     if not authoritative:
+        _LATEST_ERRORS.setdefault("scrcpy", "no answer from GitHub")
         return None
     tag = (data.get("tag_name") or "").lstrip("vV")
     return tag or None
@@ -1456,6 +1658,22 @@ def upgrade_tools(*, on_progress=None, notify=None, checks: dict | None = None,
 # --------------------------------------------------------------------------- #
 # Where each tool's newest release is read, for messages.
 _LATEST_SOURCE = {"adb": "Google's platform-tools list", "scrcpy": "scrcpy's GitHub releases"}
+# Why the newest release of a tool could not be read, the last time it was
+# asked for ("adb", "scrcpy"; "scrcpy-api": GitHub's API alone).
+_LATEST_ERRORS: dict = {}
+
+
+def latest_error(tool: str) -> str | None:
+    """Why the last look for *tool*'s newest release found none (an HTTP
+    status, GitHub's API limit and when it resets, a proxy that wants a
+    sign-in, no name lookup, a timeout…), or None."""
+    return _LATEST_ERRORS.get(tool)
+
+
+def _not_reached(tool: str) -> str:
+    why = latest_error(tool)
+    return (f"could not reach {_LATEST_SOURCE[tool]} to find the newest {tool}"
+            + (f" ({why})" if why else ""))
 # What a person gets the tool from where TurboADB downloads none.
 _NOT_DOWNLOADABLE = {
     "adb": "Google builds no adb for this machine: update it with the system's package manager",
@@ -1569,12 +1787,14 @@ def _download_scrcpy_live(existing: str | None, on_progress, stop_if_in_use: boo
 
 
 def _pinned(tool: str) -> str | None:
-    """The path set on purpose for *tool* (``TURBOADB_ADB`` / ``TURBOADB_SCRCPY``
-    or Settings > Tools) that TurboADB runs instead of its own, or None."""
+    """The path set on purpose for *tool* that TurboADB runs whatever else is
+    newer (``TURBOADB_ADB`` / ``TURBOADB_SCRCPY``, or the Settings path with
+    "Use exactly this copy"), or None.  A plain Settings path is not: it runs
+    only while it is the newest copy, so TurboADB's own is still updated."""
     from .tools import locate
 
     where = locate(tool)
-    if where.get("source") in ("env", "setting") and where.get("path"):
+    if where.get("pinned") and where.get("source") in ("env", "setting") and where.get("path"):
         return where["path"]
     return None
 
@@ -1604,74 +1824,173 @@ def update_tool(tool: str, *, force: bool = False, automatic: bool = False,
     the newest release can't be read."""
     if tool not in ("adb", "scrcpy"):
         raise ValueError(f"no such tool: {tool!r} (adb or scrcpy)")
+    official = _OFFICIAL[tool]
     current = _managed(tool)
-    res = {"tool": tool, "state": None, "updated": False, "before": None, "after": None,
-           "latest": None, "path": current, "installed": None, "pinned": _pinned(tool),
-           "error": None}
-    res["before"] = _installed_version(tool, current)
-    if not _downloadable(tool):
+    res = _result(tool, current)
+    if not _downloadable(tool) and winget_exe() is None:
         res.update(state="not-downloadable", error=_NOT_DOWNLOADABLE[tool])
         return res
     if automatic and res["pinned"]:
         res["state"] = "pinned"
         return res
-    if latest is None:
-        latest = _latest_version(tool)
-    res["latest"] = latest
-    if latest is None and current and not force:
-        res.update(state="unknown", error=f"could not reach {_LATEST_SOURCE[tool]} to find the "
-                                          f"newest {tool}; nothing was changed")
+    by, errors = _newest_by_source(tool, latest, automatic=automatic)
+    res.update(latest_by_source=by, source_errors=errors)
+    newest = _newest_of_sources(by)
+    res["latest"] = newest
+    if newest is None and current and not force:
+        res.update(state="unknown", error=f"{_why_no_newest(tool, errors)}; nothing was changed")
         return res
-    if (not force and current and res["before"] and latest
-            and parse_version(res["before"]) >= parse_version(latest)):
+    if (not force and current and res["before"] and newest
+            and parse_version(res["before"]) >= parse_version(newest)):
         res["state"] = "up-to-date"
+        return res
+    routes = _routes(tool, by, force=force, have_copy=bool(current))
+    if not routes:
+        res.update(state="unknown", error=f"{_why_no_newest(tool, errors)}; nothing was changed")
         return res
     if notify:
         try:
-            notify(f"Updating {tool} {res['before'] or '(none)'} -> {latest or 'the newest'} …")
+            notify(f"Updating {tool} {res['before'] or '(none)'} -> {newest or 'the newest'} "
+                   f"(from {_SOURCE_NAME[routes[0]]}) …")
         except Exception:
             pass
+    problems = {}
+    installed = via = None
     try:
         with _update_lock(0.0 if automatic else 900.0):
-            if tool == "adb":
-                installed = _download_adb_live(current, on_progress, stop_if_in_use)
-            else:
-                installed = _download_scrcpy_live(current, on_progress, stop_if_in_use)
+            for route in routes:
+                try:
+                    if route == "winget":
+                        installed, problem = _update_with_winget(
+                            tool, automatic=automatic, force=force, on_progress=on_progress)
+                        if problem:
+                            problems["winget"] = problem
+                            continue
+                    elif tool == "adb":
+                        installed = _download_adb_live(current, on_progress, stop_if_in_use)
+                    else:
+                        installed = _download_scrcpy_live(current, on_progress, stop_if_in_use)
+                except Exception as exc:
+                    problems[route] = str(exc) or type(exc).__name__
+                    continue
+                via = route
+                break
     except UpdateBusy as exc:
         res.update(state="busy", error=str(exc))
         return res
-    except Exception as exc:
-        res.update(state="failed", error=str(exc) or type(exc).__name__)
-        return res
     clear_tools_cache()
+    if via is None:
+        if len(problems) == 1:
+            error = next(iter(problems.values()))
+        else:
+            error = "; ".join(f"{_SOURCE_NAME[r]}: {p}" for r, p in problems.items())
+        res.update(state="failed", error=error, source_errors=dict(errors, **problems))
+        return res
+    res["via"] = via
     res["installed"] = installed
-    res["path"] = _managed(tool) or installed
+    from .tools import locate
+
+    res["path"] = locate(tool).get("path") or _managed(tool) or installed
     res["after"] = _installed_version(tool, res["path"])
-    res["updated"] = True
-    res["state"] = "updated"
-    _log.info("%s %s -> %s: %s", tool, res["before"] or "(none)", res["after"] or "?", res["path"])
+    failed_first = {r: p for r, p in problems.items() if r != via}
+    if via != official and errors.get(official):
+        res["note"] = f"{_SOURCE_NAME[official]}: {errors[official]} - updated through winget"
+    elif failed_first:
+        route, problem = next(iter(failed_first.items()))
+        res["note"] = f"{_SOURCE_NAME[route]}: {problem} - updated from {_SOURCE_NAME[via]}"
+    if problems:
+        res["source_errors"] = dict(errors, **problems)
+    same = (not force and res["before"] and res["after"]
+            and parse_version(res["after"]) <= parse_version(res["before"]))
+    res["updated"] = not same
+    res["state"] = "up-to-date" if same else "updated"
+    _log.info("%s %s -> %s: %s (from %s)", tool, res["before"] or "(none)", res["after"] or "?",
+              res["path"], _SOURCE_NAME[via])
     return res
+
+
+# Where each tool's own releases come from, and the names said in messages.
+_OFFICIAL = {"adb": "google", "scrcpy": "github"}
+_SOURCE_NAME = {"google": "Google", "github": "GitHub", "winget": "winget"}
+
+
+def _result(tool: str, current: str | None) -> dict:
+    """The answer of :func:`update_tool` / :func:`check_tool`, not filled in."""
+    return {"tool": tool, "state": None, "updated": False,
+            "before": _installed_version(tool, current), "after": None, "latest": None,
+            "path": current, "installed": None, "pinned": _pinned(tool), "error": None,
+            "via": None, "latest_by_source": {}, "source_errors": {}, "note": None}
+
+
+def _newest_by_source(tool: str, latest: str | None = None, *, automatic: bool = False) -> tuple:
+    """``({source: newest or None}, {source: why not})`` for *tool*: the
+    official source (Google / GitHub, where it builds one for this machine)
+    always, winget's when this PC has winget and the copy that runs came from
+    winget or the official source did not answer."""
+    official = _OFFICIAL[tool]
+    by, errors = {}, {}
+    if _downloadable(tool):
+        if latest is None:
+            latest = _latest_version(tool)
+        by[official] = latest
+        if latest is None:
+            errors[official] = latest_error(tool) or f"no answer from {_LATEST_SOURCE[tool]}"
+    if winget_exe() is not None:
+        from .tools import locate
+
+        if locate(tool).get("source") == "winget" or by.get(official) is None:
+            version, why = winget_show(tool, accept_source=not automatic)
+            by["winget"] = version
+            if why:
+                errors["winget"] = why
+    return by, errors
+
+
+def _newest_of_sources(by: dict) -> str | None:
+    known = [v for v in by.values() if v]
+    return max(known, key=parse_version) if known else None
+
+
+def _routes(tool: str, by: dict, *, force: bool, have_copy: bool) -> list:
+    """The sources to update *tool* from, in the order to try them: winget
+    first when it has the newest (the copy that runs is winget's, or the
+    official source did not answer), the official download after it."""
+    official = _OFFICIAL[tool]
+    routes = []
+    winget_v, official_v = by.get("winget"), by.get(official)
+    if winget_v and (official_v is None or parse_version(winget_v) >= parse_version(official_v)):
+        routes.append("winget")
+    if _downloadable(tool) and (official_v or force or not have_copy):
+        routes.append(official)
+    return routes
+
+
+def _why_no_newest(tool: str, errors: dict) -> str:
+    text = _not_reached(tool)
+    if errors.get("winget"):
+        text += f"; winget: {errors['winget']}"
+    return text
 
 
 def check_tool(tool: str) -> dict:
     """What :func:`update_tool` would do for *tool*, without downloading:
     the same dict, *state* ``"up-to-date"``, ``"update-available"``,
     ``"missing"`` (TurboADB has no copy of its own), ``"unknown"`` or
-    ``"not-downloadable"``."""
+    ``"not-downloadable"``; *via* is where the update would come from,
+    *latest_by_source* and *source_errors* what each source said."""
     current = _managed(tool)
-    res = {"tool": tool, "state": None, "updated": False, "before": None, "after": None,
-           "latest": None, "path": current, "installed": None, "pinned": _pinned(tool),
-           "error": None}
-    res["before"] = _installed_version(tool, current)
-    if not _downloadable(tool):
+    res = _result(tool, current)
+    if not _downloadable(tool) and winget_exe() is None:
         res.update(state="not-downloadable", error=_NOT_DOWNLOADABLE[tool])
         return res
-    res["latest"] = _latest_version(tool)
+    by, errors = _newest_by_source(tool)
+    res.update(latest_by_source=by, source_errors=errors, latest=_newest_of_sources(by))
+    routes = _routes(tool, by, force=False, have_copy=bool(current))
+    res["via"] = routes[0] if routes else None
     if not current:
         res["state"] = "missing"
     elif res["latest"] is None:
-        res.update(state="unknown", error=f"could not reach {_LATEST_SOURCE[tool]} to find the "
-                                          f"newest {tool}")
+        res.update(state="unknown", error=_why_no_newest(tool, errors))
     elif res["before"] and parse_version(res["before"]) >= parse_version(res["latest"]):
         res["state"] = "up-to-date"
     else:
@@ -1690,8 +2009,7 @@ def record_update_results(results: dict, *, full: bool) -> None:
     state = read_update_state()
     kept = state.get("results") or {}
     for tool, r in results.items():
-        kept[tool] = {key: r.get(key) for key in ("state", "before", "after", "latest", "path",
-                                                   "error")}
+        kept[tool] = {key: r.get(key) for key in _KEPT_RESULT_KEYS}
     state["results"] = kept
     try:
         _ensure_tools_dir()
@@ -1702,6 +2020,10 @@ def record_update_results(results: dict, *, full: bool) -> None:
     except Exception:
         pass
 
+
+# What is kept of an update's answer for `tools status`.
+_KEPT_RESULT_KEYS = ("state", "before", "after", "latest", "path", "error", "via",
+                     "latest_by_source", "source_errors", "note")
 
 # How often the automatic update looks for newer releases, and how soon it
 # looks again after a check that could not reach Google or GitHub.
@@ -1732,8 +2054,7 @@ def _write_update_state(results: dict) -> None:
         "checked_at": now,
         "retry_at": (now + _RETRY_AFTER_FAILURE_S) if retry else None,
         "results": {
-            tool: {key: r.get(key) for key in ("state", "before", "after", "latest", "path",
-                                                "error")}
+            tool: {key: r.get(key) for key in _KEPT_RESULT_KEYS}
             for tool, r in results.items()
         },
     }
@@ -1860,12 +2181,24 @@ def tools_report(*, check: bool = False) -> dict:
         where = locate(tool)
         path = where.get("path")
         version = tool_version(tool, path) if path else None
+        last = (saved.get("results") or {}).get(tool) or {}
         if check:
-            latest = _latest_version(tool)
+            checked = check_tool(tool)
+            latest = checked.get("latest")
+            latest_error_text = None if latest else (
+                checked.get("error") or _why_no_newest(tool, checked.get("source_errors") or {}))
+            by_source = checked.get("latest_by_source") or {}
+            source_errors = checked.get("source_errors") or {}
+            via = checked.get("via")
         else:
-            latest = ((saved.get("results") or {}).get(tool) or {}).get("latest")
+            latest = last.get("latest")
+            latest_error_text = (last.get("error") if not latest and last.get("state") == "unknown"
+                                 else None)
+            by_source = last.get("latest_by_source") or {}
+            source_errors = last.get("source_errors") or {}
+            via = last.get("via")
         downloadable = _downloadable(tool)
-        pinned = where.get("source") in ("explicit", "env", "setting")
+        pinned = bool(where.get("pinned"))
         others = []
         newest_other = None
         for other, source in all_copies(tool):
@@ -1903,7 +2236,14 @@ def tools_report(*, check: bool = False) -> dict:
         report[tool] = {
             "name": tool, "path": path, "version": version, "source": where.get("source"),
             "source_text": SOURCE_TEXT.get(where.get("source"), where.get("source")),
-            "configured": where.get("configured"), "error": where.get("error"),
+            "configured": where.get("configured"),
+            # why this copy can't run, else why the newest release is not known
+            "error": where.get("error") or (latest_error_text if latest is None else None),
+            "latest_error": latest_error_text if latest is None else None,
+            # the newest each source named ("google" / "github", "winget"), why a
+            # source could not say, and where an update would come from
+            "latest_by_source": by_source, "source_errors": source_errors, "via": via,
+            "winget": winget_exe() is not None,
             "note": where.get("note"), "latest": latest, "state": state,
             "pinned": pinned, "newest_other": newest_other,
             "downloadable": downloadable, "managed": managed_copy(tool),
