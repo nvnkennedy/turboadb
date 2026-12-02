@@ -491,6 +491,7 @@ def test_no_test_runs_an_adb_of_this_pc():
 
 
 def test_only_the_newest_scrcpy_logs_are_kept(monkeypatch, tmp_path):
+    pytest.importorskip("PyQt5")  # (CI's first job installs no GUI)
     from turboadb.gui import mirror_panel as mp
 
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
