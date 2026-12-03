@@ -55,7 +55,8 @@ def test_the_command_is_scrcpy_and_the_serial_and_only_what_was_asked(scrcpy, op
     assert session.command == [scrcpy.path, "--serial", "SERIAL"] + added
 
 
-def test_one_log_line_a_start_names_scrcpy_adb_and_the_audio(monkeypatch):
+def test_one_log_line_a_start_names_scrcpy_adb_and_the_audio(monkeypatch, fake_adb):
+    # fake_adb: a dummy adb (TURBOADB_ADB) - the handler never looks for an adb of this PC (CI has none)
     from turboadb import scrcpy as scrcpy_mod
 
     def launch(serial, opts, **kw):
@@ -65,8 +66,7 @@ def test_one_log_line_a_start_names_scrcpy_adb_and_the_audio(monkeypatch):
 
     monkeypatch.setattr(scrcpy_mod, "launch_scrcpy", launch)
     lines = []
-    dev = ADBHandler(ADBConfig(serial="X", adb_path="adb"), quiet=True,
-                     log_callback=lines.append)
+    dev = ADBHandler(ADBConfig(serial="X"), quiet=True, log_callback=lines.append)
     dev.mirror(ScrcpyOptions().use_automotive_audio())
     dev.mirror(ScrcpyOptions())
     dev.mirror(ScrcpyOptions(no_audio=True))
