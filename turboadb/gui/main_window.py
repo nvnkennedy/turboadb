@@ -111,6 +111,16 @@ def _discard_dialog(dialog) -> None:
         pass
 
 
+def _move_window(window, parent) -> None:
+    """Make the top-level *window* (a dialog) a window of *parent*, where it
+    was, and shown again if it was shown (``setParent`` hides it)."""
+    shown, place = window.isVisible(), window.pos()
+    window.setParent(parent, window.windowFlags())
+    window.move(place)
+    if shown:
+        window.show()
+
+
 def _about_a_host(line, hosts) -> bool:
     """True when a remote-deploy result *line* reports on one of *hosts*
     ("[ERROR] lab-pc: WinRM failed: …"), False for one about the whole run
@@ -3079,12 +3089,19 @@ class MainWindow(QMainWindow):
         # what is outdated, with its progress and any error under each tool
         self.open_tools_window(update=True)
 
-    def open_tools_window(self, update: bool = False):
+    def open_tools_window(self, update: bool = False, owner=None):
         """The "adb & scrcpy" window (gui/tools_window.py): one per window,
         brought to the front when open.  *update*: check now and update what
-        is outdated (Check for updates)."""
+        is outdated (Check for updates).
+
+        *owner*: the dialog it is opened from (Settings, which runs modally).
+        The window becomes that dialog's child: in front of it, and usable
+        while it is open (a window of the main window is blocked by a modal
+        dialog until that closes).  When the dialog closes, the window comes
+        back to the main window, still open."""
         from .tools_window import ToolsWindow
 
+        owner = self if owner is None else owner
         win = getattr(self, "_tools_window", None)
         try:
             if win is not None:
@@ -3092,14 +3109,30 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             win = None
         if win is None:
-            win = ToolsWindow(self, log=self._log)
+            win = ToolsWindow(owner, log=self._log)
             self._tools_window = win
+        elif win.parentWidget() is not owner:
+            _move_window(win, owner)
+        if owner is not self and not owner.property("_returnsToolsWindow"):
+            finished = getattr(owner, "finished", None)
+            if finished is not None:
+                owner.setProperty("_returnsToolsWindow", True)
+                finished.connect(lambda _result, w=win: self._take_back_tools_window(w))
         win.show()
         win.raise_()
         win.activateWindow()
         if update:
             win.refresh(check=True, then_update=True)
         return win
+
+    def _take_back_tools_window(self, win) -> None:
+        """The dialog that held the adb & scrcpy window closed: the window
+        goes back to this main window (as it was: open, or closed)."""
+        try:
+            if self.__dict__.get("_tools_window") is win and win.parentWidget() is not self:
+                _move_window(win, self)
+        except RuntimeError:  # (gone with that dialog)
+            pass
 
     def _newer_release_line(self, latest, blocker="") -> str:
         """The log line about a newer TurboADB, with how to get it: the
@@ -3418,6 +3451,11 @@ class MainWindow(QMainWindow):
             from .mirror_panel import MirrorPanel
 
             MirrorPanel.apply_default_backend(self, old_backend)
+        if "scrcpy_audio" in changes:
+            from .mirror_panel import MirrorPanel
+
+            # every open screen takes it, a running one started again in place
+            MirrorPanel.apply_audio_setting(self, bool(changes["scrcpy_audio"]))
         if {"scrcpy_path", "scrcpy_path_pinned"} & set(changes):
             self._log_tool_choice("scrcpy", "from the next screen start")
         if {"adb_path", "adb_path_pinned"} & set(changes):

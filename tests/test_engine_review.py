@@ -487,10 +487,12 @@ def test_safe_mode_validation_errors_are_wrapped(fake_adb):
 # --no-control drops options scrcpy refuses without control
 # --------------------------------------------------------------------------- #
 def test_no_control_skips_control_only_flags():
-    args = ScrcpyOptions(no_control=True, turn_screen_off=True, show_touches=True).to_args()
+    args = ScrcpyOptions(no_control=True, stay_awake=True, turn_screen_off=True,
+                         show_touches=True).to_args()
     assert "--no-control" in args
     assert not {"--stay-awake", "--turn-screen-off", "--show-touches"} & set(args)
-    assert "--stay-awake" in ScrcpyOptions().to_args()
+    assert "--stay-awake" in ScrcpyOptions(stay_awake=True).to_args()
+    assert ScrcpyOptions().to_args() == []  # scrcpy's own defaults: nothing added
 
 
 # --------------------------------------------------------------------------- #
@@ -810,8 +812,8 @@ def test_mirror_copies_options(monkeypatch):
     h = ADBHandler(ADBConfig(serial="x"))
     h._adb = "adb"
     mine = ScrcpyOptions(extra_args=["--x"])
-    h.mirror(mine, compat=True, max_size=800)
-    assert got["o"].max_size == 800 and got["o"].video_codec == "h264" and got["o"].no_audio
+    h.mirror(mine, compat=True, max_size=800)  # (compat: accepted, changes nothing)
+    assert got["o"].max_size == 800 and got["o"].video_codec is None and not got["o"].no_audio
     assert mine.max_size is None and mine.video_codec is None and not mine.no_audio
     assert got["o"].extra_args is not mine.extra_args
 

@@ -15,7 +15,7 @@ TurboADB command-line interface (fully argument-driven).
     turboadb record      [-s SERIAL] clip.mp4 --time-limit 20
     turboadb forward     [-s SERIAL] tcp:9222 localabstract:chrome_devtools_remote
     turboadb reverse     [-s SERIAL] tcp:8000 tcp:8000
-    turboadb scrcpy      [-s SERIAL] --max-size 1280 --bit-rate 8M
+    turboadb scrcpy      [-s SERIAL]                     # scrcpy's own defaults
     turboadb scrcpy      [-s SERIAL] --automotive-audio
     turboadb audio       [-s SERIAL] --out drive.wav --json
     turboadb update      [adb|scrcpy|all]
@@ -1090,17 +1090,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="how to ask: adb (fast), scrcpy, or auto (adb, then scrcpy)",
     )
 
-    p_scr = device_cmd("scrcpy", "launch scrcpy screen mirroring")
+    p_scr = device_cmd(
+        "scrcpy",
+        "launch scrcpy screen mirroring: scrcpy's own defaults, as when it is started by "
+        "hand; every option below is added only when given",
+    )
     p_scr.add_argument("--max-size", type=int, default=None)
     p_scr.add_argument("--bit-rate", default=None)
     p_scr.add_argument("--max-fps", type=int, default=None)
     p_scr.add_argument(
         "--display-id", type=int, default=None, help="which display (see: turboadb displays)"
     )
-    p_scr.add_argument(
-        "--compat", action="store_true",
-        help="IVI / automotive compatibility profile (scrcpy's own defaults, H.264, no audio)",
-    )
+    # Older scripts still pass --compat (the old IVI profile: H.264, no audio).
+    # Accepted and ignored: scrcpy's own defaults run on head units as they are.
+    p_scr.add_argument("--compat", action="store_true", help=argparse.SUPPRESS)
     p_scr.add_argument("--video-codec", choices=["h264", "h265", "av1"], default=None)
     p_scr.add_argument(
         "--render-driver", default=None, help="SDL render driver, e.g. software (Remote Desktop)"
@@ -1136,7 +1139,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scr.add_argument(
         "--automotive-audio", action="store_true",
         help="the head units' playback audio: --audio-source=playback --audio-dup "
-        "--require-audio --audio-buffer=50 (also with --compat)",
+        "--require-audio",
     )
     p_scr.add_argument(
         "--start-timeout", type=float, default=30.0, metavar="SECONDS",
@@ -1153,8 +1156,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_scr.add_argument("--turn-screen-off", action="store_true")
     p_scr.add_argument(
-        "--no-stay-awake", action="store_true", help="let the device sleep while mirroring"
+        "--stay-awake", action="store_true",
+        help="keep the device awake while mirroring (scrcpy's own default: it may sleep)",
     )
+    # (the default before --stay-awake was asked for: still accepted, it changes nothing)
+    p_scr.add_argument("--no-stay-awake", action="store_true", help=argparse.SUPPRESS)
     p_scr.add_argument("--show-touches", action="store_true", help="show touches on the device")
     p_scr.add_argument("--no-control", action="store_true")
     p_scr.add_argument("--fullscreen", action="store_true")
@@ -1184,7 +1190,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audio = device_cmd(
         "audio",
         "record the device's playback audio with scrcpy, no window (the head units' "
-        "--audio-source=playback --audio-dup --require-audio --audio-buffer=50)",
+        "--audio-source=playback --audio-dup --require-audio)",
     )
     p_audio.add_argument("--out", default=None, metavar="FILE",
                          help="where to save it (default: audio-<serial>-<time>.<format>, "
@@ -2369,7 +2375,10 @@ def _scrcpy(args, dev, opts) -> int:
     from .scrcpy import new_session_log
 
     human = not _JSON["on"]
-    sess = dev.mirror(opts, compat=bool(args.compat), log_path=args.log or new_session_log())
+    if getattr(args, "compat", False):
+        print("note: --compat is no longer needed and changes nothing: scrcpy runs with its "
+              "own defaults", file=sys.stderr)
+    sess = dev.mirror(opts, log_path=args.log or new_session_log())
     info = {"scrcpy": {"path": sess.scrcpy_path, "version": sess.scrcpy_version},
             "adb": {"path": sess.adb_path, "version": sess.adb_version},
             "command": list(sess.command)}
@@ -3153,7 +3162,7 @@ def main(argv=None) -> int:
                 record=args.record,
                 record_format=args.record_format,
                 no_playback=args.no_playback,
-                stay_awake=not args.no_stay_awake,
+                stay_awake=args.stay_awake,
                 turn_screen_off=args.turn_screen_off,
                 show_touches=args.show_touches,
                 no_control=args.no_control,

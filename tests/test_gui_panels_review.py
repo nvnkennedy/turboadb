@@ -455,7 +455,8 @@ def test_settings_coerce_loaded_values_to_default_types(settings_file):
     settings_file.write_text(json.dumps({
         "scrcpy_audio": "false",
         "term_font_size": 11.0,
-        "scrcpy_max_size": "oops",
+        "scrcpy_stay_awake": "oops",
+        "scrcpy_max_size": "oops",  # a setting no longer offered: read, and left alone
         "recent_network_hosts": ["a", 5, "b"],
         "custom_key": {"kept": True},
     }), encoding="utf-8")
@@ -464,7 +465,8 @@ def test_settings_coerce_loaded_values_to_default_types(settings_file):
         data = settings.load()
     assert data["scrcpy_audio"] is False
     assert data["term_font_size"] == 11 and isinstance(data["term_font_size"], int)
-    assert data["scrcpy_max_size"] == 0
+    assert data["scrcpy_stay_awake"] is False
+    assert data["scrcpy_max_size"] == "oops" and "scrcpy_max_size" not in settings.DEFAULTS
     assert data["recent_network_hosts"] == ["a", "b"]
     assert data["custom_key"] == {"kept": True}
     assert "open_docs_first_run" not in settings.DEFAULTS
@@ -560,21 +562,17 @@ def test_settings_dropdowns_are_pickers_not_text_fields(qapp, settings_file):
     from turboadb.gui import settings
     from turboadb.gui.settings_dialog import SettingsDialog
 
-    # values the lists do not offer, as an older or hand-edited file may hold
+    # values an older file holds for settings no longer offered (scrcpy's own
+    # video and audio run now): read, and left as they are
     settings.save({"scrcpy_bit_rate": "12M", "scrcpy_audio_bit_rate": "96K"})
     dlg = SettingsDialog()
     try:
         combos = dlg.findChildren(QComboBox)
-        assert len(combos) >= 6
+        assert len(combos) >= 3
         for combo in combos:
             assert not combo.isEditable() and combo.lineEdit() is None
-        # the saved values are still shown, and unchanged by opening the dialog
-        assert dlg._combo_value(dlg.bit_rate) == "12M"
-        assert dlg._combo_value(dlg.audio_bit_rate) == "96K"
         assert dlg.changed_settings() == {}
-        # and choosing from the list still saves the list's value, not its label
-        dlg._set_combo_value(dlg.bit_rate, "16M")
-        assert dlg.changed_settings() == {"scrcpy_bit_rate": "16M"}
+        assert settings.get("scrcpy_bit_rate") == "12M"
     finally:
         dlg.deleteLater()
 

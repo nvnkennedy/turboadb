@@ -68,7 +68,7 @@ def _waiting(panel, log, ran=30.0):
     panel._became_ready = False
     panel._video_reported = True
     panel._start_t = time.time() - ran
-    panel._launch_spec = {"display_id": 0, "compat": False, "embed": None}
+    panel._launch_spec = {"display_id": 0, "embed": None}
     panel._scrcpy_window_up = lambda: False
     return panel._scrcpy
 
@@ -151,9 +151,8 @@ def test_switching_to_screencap_is_the_users_choice(panel, qapp):
 
 
 def test_try_again_repeats_the_same_start(panel, qapp):
-    """The same display and window, with the compat mode the user's Options
-    say: the last automatic retry turns compat on for itself."""
-    panel._launch_spec = {"display_id": 2, "compat": True, "embed": None, "_retry": True}
+    """The same display and window, as a fresh start (not counted as a retry)."""
+    panel._launch_spec = {"display_id": 2, "embed": None, "_retry": True}
     panel._give_up_scrcpy_start("boom", 3)
     _pump(qapp)
     calls = []
@@ -163,15 +162,16 @@ def test_try_again_repeats_the_same_start(panel, qapp):
 
 
 def test_retries_never_open_a_separate_window(panel):
+    """The one retry repeats the start as it was: nothing of it is changed."""
     panel._launch_spec = {"display_id": 0}
-    panel._retry_count = 1
+    panel._retry_count = 0
     scheduled = []
     panel._schedule_retry = lambda delay, callback: scheduled.append(callback)
-    panel._retry_or_show_scrcpy_failure("boom")
     seen = []
     panel._retry_start = lambda **spec: seen.append(spec)
+    panel._retry_or_show_scrcpy_failure("boom")
     scheduled[0]()
-    assert seen == [{"compat": True}]
+    assert seen == [{}]
 
 
 def test_a_tile_asks_on_its_status_line(panel, qapp):
@@ -323,13 +323,40 @@ def test_zoom_moves_a_screencap_view_as_well(panel, monkeypatch):
 
 # ---- Remote Desktop and very large displays -----------------------------------
 def test_remote_desktop_starts_as_scrcpy_starts_itself(qapp, monkeypatch):
-    """Forced software rendering and a 1920 cap turned 7200x1178 into 1920x314."""
-    monkeypatch.setattr(mp, "is_remote_session", lambda: True)
+    """Forced software rendering and a 1920 cap turned 7200x1178 into 1920x314.
+    Over Remote Desktop, as anywhere, scrcpy runs with its own video."""
+    from turboadb import scrcpy as scrcpy_mod
+
+    launched = []
+
+    class Launch:
+        def __init__(self, handler, opts, log_path):
+            launched.append(opts)
+            self.done = self.fail = self
+
+        def connect(self, _slot):
+            pass
+
+        def start(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+        def isFinished(self):
+            return True
+
+    monkeypatch.setattr(scrcpy_mod, "is_remote_session", lambda: True)
+    monkeypatch.setattr(mp, "_MirrorLaunchThread", Launch)
+    monkeypatch.setattr(mp, "park_thread", lambda _thread: None)
     made = mp.MirrorPanel(types.SimpleNamespace(serial="s", config=None), {"name": "s"})
     try:
-        assert made._rdp is True and made._opt["soft"] is False
-        opts = made._tune(mp.ScrcpyOptions(no_audio=True), native=True)
+        assert made._opt["soft"] is False
+        made.start()
+        opts = launched[-1]
         assert opts.render_driver is None and opts.max_size is None and opts.max_fps is None
+        assert opts.bit_rate is None
+        made._launch_pending = False
     finally:
         made._closing = True
         made._host_sync_timer.stop()
@@ -338,12 +365,14 @@ def test_remote_desktop_starts_as_scrcpy_starts_itself(qapp, monkeypatch):
         _pump(qapp, 10)
 
 
-def test_a_default_renderer_that_cannot_run_falls_back_to_software(panel):
+def test_a_renderer_that_cannot_run_is_never_switched_to_software_by_itself(panel):
+    """Software rendering is the user's to tick (Options); a failed start is
+    tried once more as it was, then scrcpy's own error is shown."""
     panel._launch_opts = mp.ScrcpyOptions()
     panel._launch_spec = {"display_id": 0}
     panel._schedule_retry = lambda delay, callback: None
     panel._retry_or_show_scrcpy_failure("ERROR: Could not create renderer: no driver")
-    assert panel._opt["soft"] is True and panel._retry_count == 1
+    assert panel._opt["soft"] is False and panel._retry_count == 1
 
 
 def test_other_failures_leave_the_renderer_alone(panel):

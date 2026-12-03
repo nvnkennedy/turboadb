@@ -29,7 +29,6 @@ from PyQt5.QtWidgets import (
     QLabel,
     QComboBox,
     QCheckBox,
-    QSpinBox,
     QInputDialog,
     QMessageBox,
     QFileDialog,
@@ -46,9 +45,8 @@ from PyQt5.QtWidgets import (
 from ..config import ScrcpyOptions
 from ..exceptions import ADBNotFoundError
 from ..results import OperationResult
-from ..scrcpy import AUDIO_FAILURES, is_remote_session, scrcpy_failure
+from ..scrcpy import AUDIO_FAILURES, scrcpy_failure
 from . import settings as settings_mod
-from .settings import AUTOMOTIVE_AUDIO_LABEL, AUTOMOTIVE_AUDIO_SOURCE, AUTOMOTIVE_AUDIO_TIP
 from .device_commands import DeviceCommandDispatcher, command_error, input_display
 from .fileutil import download_dir, saved_dialog
 from .flowlayout import ToolbarFlowLayout
@@ -649,45 +647,11 @@ def _read_log_tail(session, limit: int = 65536) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-# scrcpy.launch_scrcpy starts every session log with its own header: the
-# command line it ran, then a line of dashes. scrcpy's output follows.
-_LOG_HEADER = "TurboADB launched scrcpy as:"
-_LOG_HEADER_END = "\n" + "-" * 60 + "\n"
-
-
-def _scrcpy_output(log_text) -> str:
-    """scrcpy's own output from a session log, without TurboADB's header."""
-    text = str(log_text or "")
-    if text.startswith(_LOG_HEADER):
-        _header, found, output = text.partition(_LOG_HEADER_END)
-        if found:
-            return output
-    return text
-
-
 def _video_size_in_log(text):
     """``(width, height)`` from scrcpy's newest "Texture" line, or None.  With
     hardware decoding that line reads ``Texture (D3D11VA): 4096x672``."""
     found = re.findall(r"Texture[^:\n]*:\s*(\d+)x(\d+)", text or "")
     return (int(found[-1][0]), int(found[-1][1])) if found else None
-
-
-def _renderer_failed(log_text) -> bool:
-    """True when scrcpy reported that it could not set up its renderer.
-
-    Only scrcpy's own error lines count. The header repeats the command line,
-    which names the render driver (``--render-driver=opengl``) whatever went
-    wrong, and a healthy start prints "Renderer: opengl" and the OpenGL version
-    too, so a plain "opengl"/"render" match is true for every failed start.
-    """
-    for line in _scrcpy_output(log_text).splitlines():
-        low = line.strip().lower()
-        if "could not create renderer" in low:
-            return True
-        level = low.split(":", 1)[0]
-        if level in ("error", "critical") and ("opengl" in low or "renderer" in low):
-            return True
-    return False
 
 
 # Logs of ended scrcpy sessions.  Windows refuses to delete a log that a
@@ -739,6 +703,14 @@ def keep_scrcpy_log(session, why: str) -> str | None:
                 pass
         return dest
     except OSError:
+        return None
+
+
+def _picked_display(display_id):
+    """``--display-id`` only for a display other than the default one (0)."""
+    try:
+        return int(display_id) or None
+    except (TypeError, ValueError):
         return None
 
 
@@ -800,10 +772,6 @@ def _file_stamp(path):
     return info.st_size, info.st_mtime_ns
 
 
-# The most a head unit is asked for, whatever Settings says.  scrcpy's own
-# default is 8M; a head unit's encoder and its adb link are where a high rate
-# hurts, and Options → compat can be turned off for one that copes.
-_HEAD_UNIT_BIT_RATE = "16M"
 # Zoom factors over the fitted picture that the + and - buttons step through.
 ZOOM_STEPS = (1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
 # A GPU surface larger than this is refused, or crawls.
@@ -850,33 +818,6 @@ def _pan_bars(full_w, full_h, thickness, aspect, zoom):
     return h_bar, v_bar
 
 
-def _record_size_for_active_view(displays, display_id, max_edge=1280):
-    """Return a proportional screenrecord size capped for concurrent viewing.
-
-    ``screenrecord`` and scrcpy each need a device video encoder. Recording a
-    native 2K/4K panel while it is mirrored is a frequent source of input lag,
-    so keep the recorded copy at a practical 1280-pixel long edge. Unknown
-    display dimensions deliberately retain Android's default rather than
-    guessing an aspect ratio.
-    """
-    for display in displays or []:
-        if display_id is not None and str(display.get("id")) != str(display_id):
-            continue
-        match = re.search(r"(\d+)\s*[x×]\s*(\d+)", str(display.get("size") or ""))
-        if not match:
-            continue
-        width, height = int(match.group(1)), int(match.group(2))
-        edge = max(width, height)
-        if edge <= max_edge:
-            return None
-        scale = max_edge / edge
-        # Android video encoders generally require both dimensions to be even.
-        width = max(2, int(width * scale) // 2 * 2)
-        height = max(2, int(height * scale) // 2 * 2)
-        return f"{width}x{height}"
-    return None
-
-
 # (the old _StayOpenMenu checkable-menu hack was replaced by the real options
 # popover panel — see MirrorPanel._build_options_menu)
 
@@ -886,15 +827,13 @@ def _record_size_for_active_view(displays, display_id, max_edge=1280):
 _LAZY_OPTION_ATTRS = frozenset(
     {
         "_opts_panel", "_opts_headings", "cmb_renderer", "cmb_screencap_fps",
-        "act_audio", "cmb_audio_source", "act_compat", "act_soft", "act_embed",
+        "act_audio", "act_soft", "act_embed",
         "act_kb_sdk", "act_kb_uhid", "_kb_group", "act_cam_back", "act_cam_front",
         "_cam_group", "btn_ivi", "act_mirror_all", "btn_toggle_max",
     }
 )
 _OPTION_CONTROLS = {
     "audio": "act_audio",
-    "audio_source": "cmb_audio_source",
-    "compat": "act_compat",
     "soft": "act_soft",
     "embed": "act_embed",
     "kb_uhid": "act_kb_uhid",
@@ -1743,61 +1682,6 @@ class _MirrorStopThread(_ScrcpyCloseThread):
     CLOSE_TIMEOUT = 5.0
 
 
-class _RecorderStopThread(_ScrcpyCloseThread):
-    """Finish a windowless (parallel) recorder.
-
-    It has no window to close, so ``ScrcpySession.stop`` delivers Ctrl+Break,
-    which scrcpy treats like a closed window: it writes the MP4 index, then
-    exits. The generous timeout covers the index of a long recording.
-    """
-
-    CLOSE_TIMEOUT = 20.0
-
-    def run(self):
-        try:
-            if self.session is not None:
-                self.session.stop(timeout=self.CLOSE_TIMEOUT)
-                self.done.emit(not self.session.running)
-                return
-        except Exception:
-            pass
-        self.done.emit(False)
-
-
-class _RecorderDiscardThread(_RecorderStopThread):
-    """Stop a parallel recorder that never worked and remove its stub file.
-
-    Only an unfinished file of a few bytes is removed: the device-side fallback
-    later pulls a complete recording to the same path, and that is kept.
-    """
-
-    CLOSE_TIMEOUT = 5.0
-    STUB_MAX_BYTES = 4096
-
-    def __init__(self, session, path=None):
-        super().__init__(session)
-        self.path = path
-
-    def run(self):
-        try:
-            if self.session is not None:
-                self.session.stop(timeout=self.CLOSE_TIMEOUT)
-        except Exception:
-            pass
-        try:
-            path = self.path
-            if (
-                path
-                and os.path.isfile(path)
-                and os.path.getsize(path) <= self.STUB_MAX_BYTES
-                and not _mp4_is_finalised(path)
-            ):
-                os.remove(path)
-        except OSError:
-            pass
-        self.done.emit(True)
-
-
 class _ScrcpyInstallThread(QThread):
     """Run ``toolsdl.install_missing_scrcpy`` off the UI thread (see
     MirrorPanel._install_scrcpy_then_start)."""
@@ -1823,11 +1707,10 @@ class _MirrorLaunchThread(QThread):
     done = pyqtSignal(object)
     fail = pyqtSignal(str)
 
-    def __init__(self, handler, opts, compat, log_path):
+    def __init__(self, handler, opts, log_path):
         super().__init__()
         self.handler = handler
         self.opts = opts
-        self.compat = compat
         self.log_path = log_path
         self._cancelled = False
 
@@ -1840,9 +1723,7 @@ class _MirrorLaunchThread(QThread):
             # handshake with ADB, and a separate ``adb get-state`` round-trip
             # delays every launch (and is particularly slow while the server is
             # starting).  Early failures still go through the retry ladder.
-            res = self.handler.mirror(
-                self.opts, compat=self.compat, log_path=self.log_path, safe=True
-            )
+            res = self.handler.mirror(self.opts, log_path=self.log_path, safe=True)
             if isinstance(res, OperationResult) and not res.success:
                 self.fail.emit(str(res.error))
                 return
@@ -1865,9 +1746,8 @@ class _MirrorLaunchThread(QThread):
 
 class _RecordThread(QThread):
     """Record the screen on the DEVICE itself (``adb shell screenrecord``) and
-    pull the file. No video tunnel and no GPU needed, so it works while using
-    Live View, over a remote adb server / RDP / IVI — anywhere the adb
-    connection works. (screenrecord caps at ~3 min and has no audio.)"""
+    pull the file: Record with the ADB screencap renderer, where no scrcpy
+    runs. (screenrecord caps at ~3 min and has no audio.)"""
 
     done = pyqtSignal(list)  # the saved part file(s)
     fail = pyqtSignal(str)
@@ -1942,10 +1822,6 @@ class MirrorPanel(QWidget):
     toolbar_changed = pyqtSignal()
     # "All displays" was chosen: the device tab shows every display at once.
     all_displays_requested = pyqtSignal()
-    # Android must encode once for scrcpy and once for screenrecord. Keep the
-    # latter modest whenever a display is already active so control stays
-    # responsive and the final pull is reasonably small.
-    _RECORDER_VIEWING_MAX_BPS = 8_000_000
     # How often the running session is re-fitted to the container and its
     # process polled, and the slower rate used while the panel is off screen
     # (nothing is visible to correct there, but the session stays live).
@@ -1968,8 +1844,6 @@ class MirrorPanel(QWidget):
         self.handler = handler
         self.session_dict = session
         self.automotive = automotive
-        self._compat_user_changed = False
-        self._setting_compat_default = False
         self._scrcpy = None
         self._stopping_mirror = False
         self._mirror_stop_thread = None
@@ -1998,12 +1872,12 @@ class MirrorPanel(QWidget):
         self._separate_hwnd = None
         self._win_title = None
         self._mon = None
-        self._compat = False
         self._embed_on = False
         self._retry_count = 0
         self._became_ready = False
         self._video_reported = True  # (until a session starts: _on_mirror_launched)
-        # screen recording (independent of how you're viewing)
+        # screen recording: scrcpy's own --record (the screen restarted with
+        # it), or screenrecord on the device with the ADB screencap renderer
         self._recording = False
         self._record_finalizing = False
         self._rec_path = None
@@ -2012,7 +1886,7 @@ class MirrorPanel(QWidget):
         self._rec_abandoned = False  # the exit was told not to wait for its save
         self._rec_thread = None
         self._rec_stop = None
-        self._rec_mode = None  # "integrated" (scrcpy's recorder) | "device" (screenrecord)
+        self._rec_mode = None  # "integrated" (the screen's scrcpy) | "device" (screenrecord)
         self._rec_integrated_starting = False
         self._rec_wait = None
         self._shot = None
@@ -2045,33 +1919,19 @@ class MirrorPanel(QWidget):
         self._dispatcher = dispatcher or DeviceCommandDispatcher()
         self._rec_restore_spec = None
         self._rec_restore_after_finish = False
-        # a "parallel" recording: a second, windowless scrcpy beside the live one
-        self._rec_parallel_starting = False
-        self._rec_launch_thread = None
-        self._rec_session = None
-        self._rec_watch = None
-        self._rec_confirmed = False
-        self._rec_started_t = 0.0
-        self._rec_title = None
-        self._rec_log_path = None
         self._launch_opts = None  # the options of the current screen session
-        # scrcpy reported that it could not create an OpenGL renderer here
-        self._avoid_opengl = False
         self._default_display_size = None
         self._poll_interval = self.POLL_MS  # slowed while the panel is off screen
 
-        self._rdp = is_remote_session()
         # Screen options. The popover that edits them is built on first use
         # (see _ensure_options_menu): a wall of display tiles never opens one,
         # and each popover is a few hundred KB of widgets. Until then these
         # values are the options; afterwards the popover's controls keep them.
+        # scrcpy runs with its own defaults; an option here adds something
+        # only when the user ticks it.
         self._opt = {
             "audio": bool(settings_mod.get("scrcpy_audio", True)),
-            "audio_source": str(settings_mod.get("scrcpy_audio_source", "output") or "output"),
-            "compat": bool(automotive),
-            # Remote Desktop is no reason by itself: native scrcpy runs there.
-            # Forced, this shrank a 7200-wide display to 1920x314. A renderer
-            # that really cannot run turns it on (_retry_or_show_scrcpy_failure).
+            # --render-driver=software, only when ticked (never by itself)
             "soft": False,
             "embed": bool(prefer_embed),
             "kb_uhid": False,
@@ -2083,7 +1943,6 @@ class MirrorPanel(QWidget):
         self._screencap = None  # the ScreencapView while that renderer shows the screen
         self._screencap_threads = []  # capture workers of stopped views, still finishing
         self._screencap_fps = self.SCREENCAP_FPS
-        self._video_budget = {}  # per-panel scrcpy caps (DisplayWall tiles)
         self._zoom = 1.0  # over the fitted picture
         self._pan = [0.5, 0.5]  # which part of a zoomed picture shows (0 to 1)
         self._syncing_zoom = False
@@ -2170,8 +2029,7 @@ class MirrorPanel(QWidget):
         self.btn_opts = self._icon_button("settings", "Options", None)
         self.btn_opts.setPopupMode(QToolButton.InstantPopup)
         self.btn_opts.setToolTip(
-            "Screen options: renderer, audio, IVI compatibility, rendering, embedding, "
-            "keyboard and camera."
+            "Screen options: renderer, audio, rendering, embedding, keyboard and camera."
         )
         # An empty menu until the button is first used: the press (or the
         # menu's aboutToShow, for a programmatic popup) fills it.
@@ -2181,8 +2039,8 @@ class MirrorPanel(QWidget):
         self._sync_start_mode(self._opt["embed"])
 
         # Audio needs to be as discoverable as recording, not buried inside a
-        # large settings popover.  It takes effect on the next scrcpy start,
-        # since scrcpy configures capture streams at launch.
+        # large settings popover.  scrcpy sets its audio up when it starts, so
+        # a running screen is started again with the new choice, in place.
         self.btn_audio = self._icon_button("volume-up", "Audio on", None, tone="accent")
         self.btn_audio.setCheckable(True)
         self.btn_audio.toggled.connect(self._on_audio_enabled_changed)
@@ -2809,9 +2667,8 @@ class MirrorPanel(QWidget):
 
     def _recording_save_blocks(self) -> bool:
         """True (with a status hint) while a recording is being saved that a
-        screen start waits for. A parallel recorder finishes on its own; it
-        never blocks the screen."""
-        if not (self._record_finalizing and self._rec_mode != "parallel"):
+        screen start waits for."""
+        if not self._record_finalizing:
             return False
         self.status.show()
         self.status.setText("Wait for the recording to finish saving before restarting the screen.")
@@ -2980,37 +2837,17 @@ class MirrorPanel(QWidget):
         self._track_option("audio", self.act_audio)
         self.act_audio.toggled.connect(self._on_audio_enabled_changed)
         v.addWidget(self.act_audio)
-        hint("play sound from the Android device through this PC (Android 11+)")
-        self.cmb_audio_source = QComboBox()
-        self.cmb_audio_source.addItem("Whole device output (mutes device)", "output")
-        self.cmb_audio_source.addItem("App playback (keeps device sound)", "playback")
-        self.cmb_audio_source.addItem(AUTOMOTIVE_AUDIO_LABEL, AUTOMOTIVE_AUDIO_SOURCE)
-        self.cmb_audio_source.setItemData(
-            self.cmb_audio_source.count() - 1, AUTOMOTIVE_AUDIO_TIP, Qt.ToolTipRole)
-        self.cmb_audio_source.addItem("Microphone", "mic")
-        self.cmb_audio_source.addItem("Voice-call downlink", "voice-call-downlink")
-        self.cmb_audio_source.addItem("Voice performance / karaoke", "voice-performance")
-        source_index = self.cmb_audio_source.findData(opt["audio_source"])
-        self.cmb_audio_source.setCurrentIndex(max(0, source_index))
-        self._track_option("audio_source", self.cmb_audio_source)
-        self.cmb_audio_source.currentIndexChanged.connect(self._save_audio_options)
-        v.addWidget(QLabel("Audio source"))
-        v.addWidget(self.cmb_audio_source)
-        hint("More codecs, bit rates and latency controls are in Settings → scrcpy.")
+        hint("a head unit's as car playback (--audio-source=playback --audio-dup "
+             "--require-audio), any other device's as scrcpy forwards it by default "
+             "(Android 11+); a running screen restarts with the change")
 
         section("Video")
-        self.act_compat = QCheckBox("Compatibility mode (IVI / automotive)")
-        self.act_compat.setChecked(opt["compat"])
-        self._track_option("compat", self.act_compat)
-        self.act_compat.toggled.connect(self._on_compat_toggled)
-        v.addWidget(self.act_compat)
-        hint("scrcpy's own defaults, with H.264 and no audio except Car playback (automotive) — "
-             "what head units run best with")
         self.act_soft = QCheckBox("Software rendering")
         self.act_soft.setChecked(opt["soft"])
         self._track_option("soft", self.act_soft)
         v.addWidget(self.act_soft)
-        hint("only if the picture fails or stays black (a PC with no usable graphics)")
+        hint("--render-driver=software, only if the picture fails or stays black "
+             "(a PC with no usable graphics); otherwise scrcpy's own video and renderer")
         self.act_embed = QCheckBox("Show screen inside this tab")
         self.act_embed.setChecked(opt["embed"])
         self._track_option("embed", self.act_embed)
@@ -3122,21 +2959,6 @@ class MirrorPanel(QWidget):
     def _audio_enabled(self) -> bool:
         return bool(self._opt["audio"])
 
-    def _audio_value(self, name: str, default):
-        if name == "cmb_audio_source" and "cmb_audio_source" not in self.__dict__:
-            return self._opt.get("audio_source") or default
-        control = self.__dict__.get(name)
-        if control is None:
-            return default
-        if isinstance(control, QComboBox):
-            value = control.currentData()
-            return value if value is not None else control.currentText().strip()
-        if isinstance(control, QCheckBox):
-            return control.isChecked()
-        if isinstance(control, QSpinBox):
-            return control.value()
-        return default
-
     def _sync_audio_button(self) -> None:
         enabled = self._audio_enabled()
         button = getattr(self, "btn_audio", None)
@@ -3148,8 +2970,10 @@ class MirrorPanel(QWidget):
         button.setText("Audio on" if enabled else "Audio off")
         button.setIcon(_icon("volume-up", "accent") if enabled else _icon("mute", "dim"))
         button.setToolTip(
-            "Forward device audio to this PC on the next mirror start"
-            if enabled else "Audio forwarding is off; click to enable it for the next mirror start"
+            "Device audio is forwarded to this PC; click to turn it off "
+            "(a running screen restarts without it)"
+            if enabled else
+            "Audio forwarding is off; click to turn it on (a running screen restarts with it)"
         )
 
     def _sync_start_mode(self, embed=None) -> None:
@@ -3229,6 +3053,18 @@ class MirrorPanel(QWidget):
             except RuntimeError:  # a panel being destroyed
                 pass
 
+    @classmethod
+    def apply_audio_setting(cls, root, enabled: bool) -> None:
+        """Settings › scrcpy › Audio was changed and saved: every screen panel
+        under *root* takes it, as its speaker button would (a running screen
+        is started again with it, in place)."""
+        for panel in root.findChildren(cls):
+            try:
+                if not panel._closing and panel._audio_enabled() != bool(enabled):
+                    panel._on_audio_enabled_changed(bool(enabled))
+            except RuntimeError:  # a panel being destroyed
+                pass
+
     def _running_backend(self):
         """The renderer of the screen running now, or None."""
         if self._screencap is not None:
@@ -3282,7 +3118,7 @@ class MirrorPanel(QWidget):
         screencap = self.screen_backend() == "screencap"
         button = self.__dict__.get("btn_record")
         if button is not None:
-            rec_starting = self._rec_integrated_starting or self._rec_parallel_starting
+            rec_starting = self._rec_integrated_starting
             button.setEnabled(not self._record_finalizing and not rec_starting)
             if self._recording or self._record_finalizing:
                 button.setToolTip("Stop the recording and save it to your PC.")
@@ -3454,47 +3290,6 @@ class MirrorPanel(QWidget):
         """The ScreencapView showing the screen now, or None."""
         return self._screencap
 
-    def _apply_video_budget(self, opts) -> None:
-        """Lower *opts* to this panel's video budget; never raise anything."""
-        budget = self._video_budget
-        cap = budget.get("bit_rate")
-        if cap:
-            current = int(_bitrate_to_bps(opts.bit_rate or "16M"))
-            if int(_bitrate_to_bps(cap)) < current:
-                opts.bit_rate = str(cap)
-        fps = budget.get("max_fps")
-        if fps and (not opts.max_fps or int(opts.max_fps) > int(fps)):
-            opts.max_fps = int(fps)
-
-    def set_video_budget(self, *, bit_rate=None, max_fps=None) -> None:
-        """Caps for this panel's scrcpy video (a display tile shares the device's
-        encoder and the adb link with the other tiles). None = no cap. Applies
-        from the next start."""
-        self._video_budget = {
-            key: value
-            for key, value in (("bit_rate", bit_rate), ("max_fps", max_fps))
-            if value
-        }
-
-    def _runs_like_native(self, compat, display_id) -> bool:
-        """Whether this start leaves video to scrcpy's own choices.
-
-        Forcing OpenGL makes scrcpy decode in software (native scrcpy decodes
-        in hardware): three times the CPU on a 2560x1600 display that is not
-        even moving, which is what made a large screen crawl here and run
-        smoothly in scrcpy itself.  OpenGL is kept for a tall phone screen
-        alone: small enough to decode, and drawn so much smaller that its
-        trilinear filtering is what keeps text readable."""
-        if compat:
-            return True
-        size = _parse_display_size(self._selected_display_entry(display_id).get("size"))
-        return not (size and size[1] > size[0] and size[0] <= 1440)
-
-    @staticmethod
-    def _limit_bit_rate(opts, cap) -> None:
-        if opts.bit_rate and int(_bitrate_to_bps(opts.bit_rate)) > int(_bitrate_to_bps(cap)):
-            opts.bit_rate = cap
-
     # ----- zoom -----
     def _zoom_step(self, direction) -> None:
         if direction > 0:
@@ -3594,38 +3389,6 @@ class MirrorPanel(QWidget):
         finally:
             self._syncing_zoom = False
 
-    def use_full_video_quality(self) -> bool:
-        """This display now fills the tab: drop its share of the wall's video
-        budget.  scrcpy's bit rate is fixed when it starts, so a screen running
-        below its full rate restarts once (True).  A recording in progress is
-        left alone."""
-        self.set_video_budget()
-        session, running = self._scrcpy, self._launch_opts
-        if session is None or running is None or not session.running or self._recording:
-            return False
-        full = self._full_bit_rate((self._launch_spec or {}).get("display_id"))
-        if int(_bitrate_to_bps(full)) <= int(_bitrate_to_bps(running.bit_rate or full)):
-            return False
-        self.log.emit(f"[INFO] restarting this display at full quality ({full})")
-        spec = dict(self._launch_spec or {})
-        spec.pop("_retry", None)
-        self.start(**spec)
-        return True
-
-    def _full_bit_rate(self, display_id) -> str:
-        """What a start with no video budget would ask for."""
-        st = settings_mod.load()
-        opts = ScrcpyOptions(
-            max_size=(st.get("scrcpy_max_size") or None),
-            bit_rate=st.get("scrcpy_bit_rate") or None,
-            no_audio=True,  # (_tune has a tip about audio, for real starts)
-        )
-        compat = bool(getattr(self, "_compat", False))
-        self._tune(opts, native=self._runs_like_native(compat, display_id))
-        if compat:
-            self._limit_bit_rate(opts, _HEAD_UNIT_BIT_RATE)
-        return opts.bit_rate
-
     def _on_audio_enabled_changed(self, enabled: bool) -> None:
         self._opt["audio"] = bool(enabled)
         for control in (self.__dict__.get("act_audio"), self.__dict__.get("btn_audio")):
@@ -3635,82 +3398,63 @@ class MirrorPanel(QWidget):
                 control.blockSignals(False)
         self._sync_audio_button()
         self._save_audio_options()
-        if self._scrcpy is not None or self._launch_pending:
-            self.log.emit("[INFO] audio setting saved — restart the display to apply it")
+        self._restart_for_audio()
 
     def _save_audio_options(self, *_args) -> None:
-        """Persist sound controls without touching unrelated workspace settings."""
-        self._audio_refused = None  # other audio options: worth another try
+        """Persist the audio choice without touching unrelated workspace settings."""
+        self._audio_refused = None  # another choice: worth another try
         try:
-            settings_mod.update(
-                {
-                    "scrcpy_audio": self._audio_enabled(),
-                    "scrcpy_audio_source": self._audio_value("cmb_audio_source", "output"),
-                }
-            )
+            settings_mod.update({"scrcpy_audio": self._audio_enabled()})
         except Exception:
             pass
 
-    # The sources a head unit plays to the car: on one, they are captured the
-    # way that works there (car playback), whatever the list says.
-    _CAR_SOURCES = ("output", "playback", AUTOMOTIVE_AUDIO_SOURCE)
+    def _apply_audio_options(self, opts: ScrcpyOptions, *, allow_audio=True) -> ScrcpyOptions:
+        """The audio of one scrcpy session, as scrcpy is started by hand:
 
-    def _apply_audio_options(self, opts: ScrcpyOptions, *, allow_audio=True,
-                             compat=None) -> ScrcpyOptions:
-        """Attach the persisted audio profile to one scrcpy session.
-
-        "Car playback (automotive)" is ``ScrcpyOptions.use_automotive_audio``
-        exactly, the configuration confirmed on the head units, the same one
-        ``turboadb scrcpy --automotive-audio`` and ``turboadb audio`` use.  On
-        a head unit (an automotive device, or Compatibility mode) the device's
-        sound ("output", "playback") is captured that way too: the default
-        "output" used to give Compatibility mode no audio at all, silently.
-        Another source (the microphone…) is used as chosen.  A device that
-        refused audio at this panel's last start (see
-        :meth:`_retry_or_show_scrcpy_failure`) gets none until the audio
-        options change.  Why a start has no audio is kept in
-        ``_audio_off_reason`` for the start's log line."""
-        if compat is None:
-            compat = bool(self._opt["compat"])
-        source = str(self._audio_value("cmb_audio_source", "output"))
-        head_unit = bool(compat or getattr(self, "automotive", False))
-        car = source == AUTOMOTIVE_AUDIO_SOURCE or (head_unit and source in self._CAR_SOURCES)
-        if not allow_audio:
-            reason = "this view has no audio of its own"
-        elif not self._audio_enabled():
-            reason = "audio is off (the speaker button / Options → Forward audio)"
-        elif getattr(opts, "no_audio", False):
-            reason = "this start asked for none"
-        elif self.__dict__.get("_audio_refused"):
-            reason = "the device refused audio at the last start"
-        else:
-            reason = None
-        self._audio_off_reason = reason
-        opts.no_audio = reason is not None
-        if opts.no_audio:
-            return opts
-        if car:
-            return opts.use_automotive_audio()
-        saved = settings_mod.load()
-        opts.audio_source = source
-        opts.audio_codec = str(saved.get("scrcpy_audio_codec", "opus"))
-        opts.audio_bit_rate = str(saved.get("scrcpy_audio_bit_rate", "128K"))
-        opts.audio_buffer = int(saved.get("scrcpy_audio_buffer", 50))
-        opts.audio_output_buffer = int(saved.get("scrcpy_audio_output_buffer", 10))
-        opts.audio_dup = bool(saved.get("scrcpy_audio_dup", False)) and source == "playback"
+        * on, for a head unit (``self.automotive``): car playback, exactly
+          :data:`~turboadb.config.AUTOMOTIVE_AUDIO_ARGS`
+          (``--audio-source=playback --audio-dup --require-audio``);
+        * on, for any other device: scrcpy's own default, no audio option;
+        * off: ``--no-audio`` (the speaker button, a view with no sound of its
+          own such as a display tile or the camera, or a device that refused
+          audio at this panel's last start, until the choice changes)."""
+        off = (not allow_audio or not self._audio_enabled() or getattr(opts, "no_audio", False)
+               or bool(self.__dict__.get("_audio_refused")))
+        opts.no_audio = off
+        if not off and getattr(self, "automotive", False):
+            opts.use_automotive_audio()
         return opts
 
-    def _audio_line(self, opts: ScrcpyOptions) -> str:
-        """The log line that says what audio this start asks scrcpy for, with
-        its exact arguments, or why it has none."""
-        if opts.no_audio:
-            why = self.__dict__.get("_audio_off_reason") or "not asked for"
-            return f"[INFO] audio: off ({why})"
-        args = [a for a in opts.to_args()
-                if a.startswith(("--audio", "--require-audio", "--no-audio"))]
-        what = ("car playback" if opts.automotive_audio
-                else f"{opts.audio_source or 'output'}")
-        return f"[INFO] audio: {what} ({' '.join(args)})"
+    def _start_allows_audio(self, spec) -> bool:
+        """Whether a start of *spec* forwards sound at all: a display tile
+        (several play at once) and the device camera never do."""
+        return not (spec or {}).get("camera") and not self._fixed_display
+
+    def _restart_for_audio(self) -> None:
+        """A running scrcpy screen takes a changed audio choice at once: it is
+        started again, in place, with the same display and window.  A start
+        still to come (one that waits, a retry) builds its options when it
+        runs, so it needs nothing; a recording keeps its sound until Stop
+        recording, whose restart takes the new choice."""
+        if self._closing or self._screencap is not None or not self._screen_wanted():
+            return
+        if self._queued_start is not None or self._install_spec is not None or self._retry_pending:
+            return
+        spec = dict(self._launch_spec or {})
+        spec.pop("_retry", None)
+        running = self._launch_opts
+        if running is None:
+            return
+        wanted = self._apply_audio_options(
+            ScrcpyOptions(), allow_audio=self._start_allows_audio(spec)).audio_args()
+        if wanted == running.audio_args():
+            return
+        if self._recording or self._record_finalizing:
+            self.log.emit("[INFO] audio: the recording keeps its sound; the change applies "
+                          "when the recording stops")
+            return
+        self.log.emit("[INFO] audio changed: starting the screen again with it")
+        self.start(**spec)
 
     _MAX_TIP = "Maximize view: give the device screen the whole window"
     _RESTORE_TIP = "Restore view: bring back the controls, tabs and side panels (Esc)"
@@ -3739,22 +3483,15 @@ class MirrorPanel(QWidget):
         if shortcut is not None:
             shortcut.setEnabled(on)
 
-    def _on_compat_toggled(self, _checked: bool) -> None:
-        if not self._setting_compat_default:
-            self._compat_user_changed = True
-
     def set_automotive_default(self, automotive: bool) -> None:
-        """Apply delayed automotive detection without overriding user options."""
+        """The device is a head unit (or not), as found once its profile is
+        read: the idle frame's shape, and the screen's audio (car playback on
+        a head unit).  A screen started before that was known, with audio on,
+        is started again with the head unit's audio."""
         self.automotive = bool(automotive)
         self._sync_idle_shape()
         self._sync_all_displays_button()
-        if self._compat_user_changed or self._opt["compat"] == self.automotive:
-            return
-        self._setting_compat_default = True
-        try:
-            self._set_option("compat", self.automotive)
-        finally:
-            self._setting_compat_default = False
+        self._restart_for_audio()
 
     def _type_text(self):
         """Type text into the device's focused field via adb (`input text`).
@@ -3823,7 +3560,7 @@ class MirrorPanel(QWidget):
         # Screenshot remains available while a mirror is running; it is disabled
         # only during its own short capture worker to prevent duplicate writes.
         self.btn_shot.setEnabled(self._shot is None)
-        rec_starting = self._rec_integrated_starting or self._rec_parallel_starting
+        rec_starting = self._rec_integrated_starting
         self.btn_record.setEnabled(not self._record_finalizing and not rec_starting)
         if rec_starting:
             self.btn_record.setText("Starting recording…")
@@ -4395,7 +4132,6 @@ class MirrorPanel(QWidget):
             self.is_active()
             or (self._record_finalizing and self._rec_mode == "integrated")
             or self.recording_threads()
-            or thread_running(self._rec_launch_thread)
         )
 
     def recording_threads(self) -> list:
@@ -4481,41 +4217,20 @@ class MirrorPanel(QWidget):
         self.start(display_id=disp_id)
 
     def _select_and_record(self, disp_id):
-        # A running screen keeps showing its own display while another one is
-        # recorded beside it (a second scrcpy, or screenrecord), so the picker
-        # and the screen's shape stay with what is on screen, or about to be.
+        # Recorded by scrcpy, the screen shows the display it records, and
+        # _begin_record moves the picker there once a file is chosen.  A
+        # screenrecord beside a screencap view leaves that view where it is.
         if not self._screen_wanted():
             self._sync_display_selection(disp_id)
         self._begin_record(display_id=disp_id)
 
-
-    def _tune(self, opts, *, native=False):
-        """Apply performance and quality tuning: native resolution and a 16M
-        bit rate.  With *native* the renderer stays scrcpy's own, which decodes
-        in hardware (see _runs_like_native).  Software rendering (Options, or
-        after scrcpy could not create any renderer) adds a 30 fps and 8M cap.
-        Remote Desktop by itself changes nothing: scrcpy runs there as it is."""
-        if self._opt["soft"]:
-            opts.render_driver = "software"
-            opts.bit_rate = opts.bit_rate or "8M"
-            opts.max_fps = opts.max_fps or 30
-            if not opts.no_audio:
-                self.log.emit(
-                    "[INFO] tip: untick Options → Forward audio for "
-                    "an even smoother mirror over Remote Desktop "
-                    "(audio costs extra CPU + bandwidth there)"
-                )
-        else:
-            if not opts.bit_rate:
-                opts.bit_rate = "16M"
-            # The embedded screen is usually drawn 3-4x smaller than the phone's
-            # resolution. SDL's default Direct3D renderer scales without mipmaps,
-            # which made small text grainy; OpenGL enables trilinear filtering.
-            if not native and not opts.render_driver and not getattr(self, "_avoid_opengl", False):
-                opts.render_driver = "opengl"
-        return opts
-
-    # ----- screen recording (device-side; works with mirror OR Live View) -----
+    # ----- screen recording -----
+    # Record restarts the screen with scrcpy's own --record (video and sound
+    # in one MP4, as scrcpy records): one scrcpy, one encoder on the device.
+    # Stop recording closes that scrcpy, so it finishes the MP4, and starts
+    # the screen again without --record.  With the ADB screencap renderer no
+    # scrcpy runs: the device records itself (screenrecord) and the file is
+    # pulled.
     def _set_record_status(self, text, *, show=False) -> None:
         """Put a recording progress line on the status row. It is remembered,
         so the finished (or failed) recording can take exactly that line away
@@ -4570,280 +4285,71 @@ class MirrorPanel(QWidget):
         self._rec_display_id = disp_id
         self._recording = True
         self._record_finalizing = False
-        # If a mirror is still launching/stopping, replace that pending view
-        # with a single integrated recording launch. Never start a competing
-        # device-side encoder while scrcpy is in transition.
-        if self._launch_pending or self._stopping_mirror:
-            spec = dict(self._launch_spec or {})
-            spec.update(
-                {
-                    "display_id": disp_id,
-                    "record": path,
-                    "record_format": "mp4",
-                }
-            )
-            self._rec_mode = "integrated"
-            self._rec_integrated_starting = True
-            self._rec_restore_spec = {
-                key: value for key, value in spec.items() if key not in ("record", "record_format")
-            }
-            self._cancel_retry()  # (a retry of the plain screen would take this start's place)
-            self._queued_start = spec
-            # the one scrcpy shows the display it records: the picker follows
-            self._sync_display_selection(disp_id)
-            if self._launch_pending:
-                self._cancel_launch = True
-            self._set_record_status("Starting one integrated scrcpy recording…")
+        if self._records_on_device():
+            self._record_device(path, display_id=disp_id)
             self._refresh_buttons()
+            # Clicking Record moves Windows focus to the toolbar button. Return
+            # it synchronously, while this user event may still transfer focus
+            # to a separate scrcpy process. A deferred QTimer callback is too
+            # late for Windows' foreground-input policy.
+            self._restore_mirror_focus(direct=True)
             return
-        # Recording must never stop, restart or re-embed a live screen (that
-        # blanked the screen for seconds, sometimes for good, exactly when the
-        # user wanted to capture something). A second, windowless scrcpy
-        # records alongside it; scrcpy runs concurrent sessions per device.
-        if (
-            self._scrcpy is not None
-            and self._scrcpy.running
-            and not self._launch_pending
-        ):
-            self._start_parallel_record(path, disp_id)
-            return
-        self._record_device(path, display_id=disp_id)
-        self._refresh_buttons()
-        # Clicking Record moves Windows focus to the toolbar button. Return it
-        # synchronously, while this user event may still transfer focus to the
-        # separate scrcpy process. A deferred QTimer callback is too late for
-        # Windows' foreground-input policy and leaves typing in TurboADB.
-        self._restore_mirror_focus(direct=True)
+        self._start_integrated_record(path, disp_id)
 
-    # A parallel recorder that exits this soon failed to start; one that has
-    # written no MP4 data by the timeout never will.  Either falls back to
-    # device-side screenrecord.
-    _PARALLEL_REC_GRACE = 5.0
-    _PARALLEL_REC_DATA_TIMEOUT = 20.0
+    def _records_on_device(self) -> bool:
+        """True when Record leaves scrcpy out: the ADB screencap renderer shows
+        the screen, or, with no screen at all, is the renderer chosen."""
+        if self._screencap is not None:
+            return True
+        if self._screen_wanted():
+            return False  # a scrcpy screen (or one on its way) records itself
+        return self.screen_backend() == "screencap"
 
-    def _parallel_record_options(self, path, display_id):
-        """Options for a windowless recorder matching the live session's video."""
-        live = self._launch_opts
-        if live is None:
-            st = settings_mod.load()
-            live = self._tune(
-                ScrcpyOptions(
-                    max_size=(st.get("scrcpy_max_size") or None),
-                    bit_rate=st.get("scrcpy_bit_rate") or None,
-                    video_codec=(st.get("scrcpy_video_codec") or None),
-                    no_audio=True,
-                )
-            )
-        camera = (self._launch_spec or {}).get("camera")
-        self._rec_title = f"turboadb-record-{os.getpid()}-{id(self):x}-{_next_window_nonce()}"
-        opts = ScrcpyOptions(
-            max_size=live.max_size,
-            bit_rate=live.bit_rate,
-            max_fps=live.max_fps,
-            video_codec=live.video_codec,
-            display_id=None if camera else display_id,
-            video_source=("camera" if camera else None),
-            camera_facing=(camera or None),
-            record=path,
-            record_format="mp4",
-            no_playback=True,
-            no_control=True,
-            stay_awake=False,
-            # Its own title and log keep window lookups from ever confusing the
-            # two sessions. --no-window matters: with only --no-playback,
-            # scrcpy 4 still opens a window and takes the foreground.
-            window_title=self._rec_title,
-            extra_args=["--no-window"],
-        )
-        # The same rule as the screen itself (start()): a display tile never
-        # captures audio. The device's sound is not a display's, and the
-        # default "output" source mutes the device while it records.
-        return self._apply_audio_options(
-            opts, allow_audio=not bool(camera) and not self._fixed_display
-        )
-
-    def _start_parallel_record(self, path, display_id):
-        """Record with a second, windowless scrcpy; the live session is untouched."""
-        import tempfile
-
-        opts = self._parallel_record_options(path, display_id)
-        self._retire_rec_log()
-        self._rec_log_path = os.path.join(
-            tempfile.gettempdir(),
-            f"turboadb-scrcpy-rec-{os.getpid()}-{id(self):x}-{time.monotonic_ns()}.log",
-        )
-        self._rec_mode = "parallel"
-        self._rec_parallel_starting = True
-        self._rec_session = None
-        self._rec_confirmed = False
+    def _start_integrated_record(self, path, display_id) -> None:
+        """Start the screen again, the same way (display, window, camera),
+        with scrcpy recording it (``--record``).  A start that already waits
+        (a display picked while scrcpy launches) is the one that records.
+        The screen comes back without --record when the recording stops."""
+        if self._queued_start is not None:
+            spec = dict(self._queued_start)
+        elif self._install_spec is not None:  # (scrcpy is being installed for it)
+            spec = dict(self._install_spec)
+        elif self._screen_wanted():
+            spec = dict(self._launch_spec or {})
+        else:
+            spec = {}
+        spec.pop("_retry", None)
+        # (no --record-format: the file's .mp4 says it, as scrcpy reads it)
+        spec.update({"display_id": display_id, "record": path, "record_format": None})
+        self._rec_mode = "integrated"
+        self._rec_integrated_starting = True
+        self._rec_restore_spec = {
+            key: value for key, value in spec.items() if key not in ("record", "record_format")
+        }
+        self._cancel_retry()  # (a retry of the plain screen would take this start's place)
+        # the one scrcpy shows the display it records: the picker follows
+        self._sync_display_selection(display_id)
         disp_str = f" Display {display_id}" if display_id is not None else ""
-        self._set_record_status(f"Starting recording{disp_str} alongside the live screen…")
-        self.log.emit(
-            f"[INFO] recording{disp_str} with a second scrcpy session; "
-            f"the live screen keeps running → {path}"
-        )
-        # The live session's launch path: same serial, adb, remote adb server
-        # and compatibility profile.
-        worker = _MirrorLaunchThread(self.handler, opts, self._compat, self._rec_log_path)
-        self._rec_launch_thread = worker
-        park_thread(worker)
-        worker.done.connect(self._on_parallel_record_launched)
-        worker.fail.connect(self._on_parallel_record_launch_failed)
-        worker.start()
+        self.log.emit(f"[INFO] recording{disp_str}: the screen starts again with scrcpy "
+                      f"recording it (--record) → {path}")
         self._refresh_buttons()
-        self._restore_mirror_focus(direct=True)
-
-    def _on_parallel_record_launched(self, session):
-        self._rec_launch_thread = None
-        self._rec_parallel_starting = False
-        if self._rec_mode != "parallel":
-            if session is not None:
-                self._discard_recorder(session)
-            return
-        if session is None:
-            self._on_parallel_record_launch_failed("no scrcpy session was created")
-            return
-        self._rec_session = session
-        self._rec_started_t = time.time()
-        if not self._recording:
-            # Stop (or a closing tab) arrived while the recorder launched.
-            self._finish_parallel_record()
-            return
-        disp = getattr(self, "_rec_display_id", None)
-        disp_str = f" Display {disp}" if disp is not None else ""
-        self._set_record_status(f"● Recording{disp_str} → {self._rec_path}")
-        self._stop_rec_watch()
-        self._rec_watch = QTimer(self)
-        self._rec_watch.timeout.connect(self._poll_parallel_record)
-        self._rec_watch.start(500)
+        self.start(**spec)
+        self._set_record_status(f"Starting the recording{disp_str}…", show=True)
         self._refresh_buttons()
 
-    def _on_parallel_record_launch_failed(self, error):
-        self._rec_launch_thread = None
-        self._rec_parallel_starting = False
-        if self._rec_mode == "parallel":
-            self._fallback_parallel_record(f"scrcpy could not start: {error}")
-
-    def _poll_parallel_record(self):
-        """Confirm the recorder produces data; fall back if it never does."""
-        session = self._rec_session
-        if session is None or self._rec_mode != "parallel":
-            self._stop_rec_watch()
-            return
-        ran = time.time() - self._rec_started_t
-        if not self._rec_confirmed:
-            self._rec_confirmed = self._recording_written(self._rec_path)
-            if self._rec_confirmed:
-                self.log.emit("[OK] recording started; the live screen was not restarted")
-        if not session.running:
-            if not self._rec_confirmed or ran < self._PARALLEL_REC_GRACE:
-                tail = _read_log_tail(session, 4096).strip().splitlines()[-1:]
-                detail = f": {tail[0][:160]}" if tail else ""
-                self._fallback_parallel_record(f"the recorder exited after {ran:.1f} s{detail}")
-                return
-            # It ran, then ended by itself (e.g. the device disconnected);
-            # scrcpy closed the MP4 on the way out.
-            self._stop_rec_watch()
-            self._rec_session = None
-            self._recording = False
-            self._record_finalizing = True
-            self.log.emit("[WARNING] the scrcpy recorder ended on its own; saving what it captured")
-            self._on_parallel_record_done(True)
-            return
-        if not self._rec_confirmed and ran > self._PARALLEL_REC_DATA_TIMEOUT:
-            self._fallback_parallel_record(f"no video data after {int(ran)} s")
-
-    def _fallback_parallel_record(self, reason):
-        """Switch a failed parallel recording to device-side screenrecord."""
-        self._stop_rec_watch()
-        session, self._rec_session = self._rec_session, None
-        self._rec_parallel_starting = False
-        path = self._rec_path
-        if session is not None:
-            self._discard_recorder(session, path)
-        self._retire_rec_log()
-        if not self._recording or self._closing:
-            self._record_failed(f"the recording could not start ({reason})")
-            return
-        self.log.emit(
-            f"[WARNING] parallel scrcpy recording failed ({reason}) — falling back to "
-            "device-side recording (screenrecord); the live screen keeps running"
-        )
-        self._record_device(path, display_id=getattr(self, "_rec_display_id", None))
-        self._refresh_buttons()
-
-    def _discard_recorder(self, session, path=None):
-        worker = _RecorderDiscardThread(session, path)
-        park_thread(worker)
-        worker.start()
-
-    def _finish_parallel_record(self):
-        """Stop the parallel recorder so it writes the MP4 index (off the UI thread)."""
-        self._stop_rec_watch()
-        session, self._rec_session = self._rec_session, None
-        if session is None:
-            self._record_failed("the recording session was no longer running")
-            return
-        self._rec_wait = _RecorderStopThread(session)
-        park_thread(self._rec_wait)  # a closing tab must not cut the MP4 short
-        self._rec_wait.done.connect(self._on_parallel_record_done)
-        self._rec_wait.start()
-
-    def _on_parallel_record_done(self, clean):
-        self._rec_wait = None
-        path = self._rec_path
-        self._retire_rec_log()
-        if self._recording_written(path) and not _mp4_is_finalised(path):
-            self.log.emit(
-                "[WARNING] scrcpy did not finish the MP4 index; the recording "
-                f"may not play → {path}"
-            )
-        elif not clean:
-            self.log.emit("[WARNING] the scrcpy recorder did not exit cleanly")
-        _purge_scrcpy_logs()
-        self._record_finished([path])
-
-    def _stop_rec_watch(self):
-        timer, self._rec_watch = self._rec_watch, None
-        if timer is not None:
-            timer.stop()
-            timer.deleteLater()
-
-    def _retire_rec_log(self):
-        """Queue the parallel recorder's scrcpy log for deletion."""
-        if self._rec_log_path:
-            _STALE_SCRCPY_LOGS.append(self._rec_log_path)
-            self._rec_log_path = None
-        _purge_scrcpy_logs()
+    # screenrecord's rate (Android's own default differs between releases)
+    _SCREENRECORD_BIT_RATE = "16M"
 
     def _record_device(self, path, display_id=None):
-        """Record on the device (``screenrecord``) and pull it — works everywhere
-        (remote adb server / RDP), auto-continuing past Android's ~3-min cap."""
+        """Record on the device (``screenrecord``) and pull it, for the ADB
+        screencap renderer, auto-continuing past Android's ~3-min cap."""
         import threading
 
         self._rec_mode = "device"
-        st = settings_mod.load()
         disp_id = display_id if display_id is not None else getattr(self, "_rec_display_id", None)
         if disp_id is None:
             disp_id = self.cmb_display.currentData()
-        requested_bps = int(_bitrate_to_bps(st.get("scrcpy_bit_rate") or "16M"))
-        viewing = self._scrcpy is not None
-        if viewing and requested_bps > self._RECORDER_VIEWING_MAX_BPS:
-            bits = str(self._RECORDER_VIEWING_MAX_BPS)
-            br = "8M (performance while viewing)"
-            self.log.emit(
-                "[INFO] recording bitrate limited to 8M while the display is open "
-                "to keep mirroring and typing responsive"
-            )
-        else:
-            bits = str(requested_bps)
-            br = st.get("scrcpy_bit_rate") or "16M"
-        size = _record_size_for_active_view(self._displays, disp_id) if viewing else None
-        if size:
-            self.log.emit(
-                f"[INFO] recording size limited to {size} while the display is open "
-                "to reduce encoder contention"
-            )
+        br = self._SCREENRECORD_BIT_RATE
         disp_str = f" Display {disp_id}" if disp_id is not None else ""
         unique = str(self._selected_display_entry(disp_id).get("unique_id") or "")
         if unique.startswith("virtual:"):
@@ -4859,8 +4365,7 @@ class MirrorPanel(QWidget):
             self.handler,
             path,
             self._rec_stop,
-            bit_rate=bits,
-            size=size,
+            bit_rate=_bitrate_to_bps(br),
             display_id=disp_id,
         )
         park_thread(self._rec_thread)  # outlives the panel while the final pull runs
@@ -4883,14 +4388,6 @@ class MirrorPanel(QWidget):
         self._refresh_buttons()
         self.log.emit("[INFO] Recording stopped — saving the finished MP4 to your PC in the background…")
         self._set_record_status("Recording stopped. Saving the MP4 to your PC…")
-        if self._rec_mode == "parallel":
-            # A recorder still launching is finished once the worker reports.
-            if not self._rec_parallel_starting:
-                self._finish_parallel_record()
-            if not self._closing:
-                # Stop is a direct toolbar click: keep typing on the live screen.
-                self._restore_mirror_focus(direct=True)
-            return
         if self._rec_mode == "integrated":
             self._rec_integrated_starting = False
             self._queued_start = None  # never open a second, normal mirror
@@ -4954,9 +4451,6 @@ class MirrorPanel(QWidget):
         self._recording = False
         self._record_finalizing = False
         self._rec_integrated_starting = False
-        self._rec_parallel_starting = False
-        self._rec_confirmed = False
-        self._stop_rec_watch()
         self._rec_mode = None
         self._rec_stop = None
         thread, self._rec_thread = self._rec_thread, None
@@ -5106,7 +4600,6 @@ class MirrorPanel(QWidget):
     def start(
         self,
         display_id="__use_combo__",
-        compat=None,
         embed=None,
         record=None,
         record_format=None,
@@ -5138,38 +4631,13 @@ class MirrorPanel(QWidget):
         # Settings → Screen renderer (or this panel's Options) may pick ADB
         # screencap frames instead of scrcpy for an in-tab screen.
         use_screencap = self._uses_screencap(embed_request, camera, record)
-        if compat is None:
-            # Automotive/IVI devices need the conservative H.264/forward-tunnel
-            # profile by default.  Respect an explicit user change, but do not
-            # make an early click race the slower identity probe that discovers
-            # the device is automotive.
-            compat = self._opt["compat"] or (
-                self.automotive and not self._compat_user_changed
-            )
         if embed is None:
             embed = self._opt["embed"]
         elif embed:
             self._set_option("embed", True)
-        # Over Remote Desktop keep the compat profile, but HONOUR the embed
-        # choice — it used to be silently disabled here, which is why "embed"
-        # appeared to do nothing at all on RDP setups.
-        if self._rdp and not self._opt["soft"] and embed and not use_screencap:
-            self.log.emit(
-                "[INFO] over Remote Desktop: if the picture stays black, "
-                "tick Options → Software rendering"
-            )
-        if self._opt["soft"]:
-            compat = True
-            if embed and not use_screencap:
-                self.log.emit(
-                    "[INFO] software rendering, inside this tab — if the "
-                    "picture stays black, untick “Embed window in "
-                    "this tab” and mirror in a separate window"
-                )
 
         requested = {
             "display_id": display_id,
-            "compat": compat,
             "embed": embed_request,
             "record": record,
             "record_format": record_format,
@@ -5218,40 +4686,30 @@ class MirrorPanel(QWidget):
             self._install_scrcpy_then_start(requested)
             return
 
+        # scrcpy as it is started by hand: its own video, renderer and audio
+        # defaults.  Added only: the display the user picked (not the default
+        # one), the device camera, a recording, what the user ticked (Settings:
+        # stay awake, screen off; Options: software rendering, UHID keyboard),
+        # the audio (see _apply_audio_options) and, below, the window flags
+        # that find and place scrcpy's window.
         st = settings_mod.load()
         opts = ScrcpyOptions(
-            max_size=(st.get("scrcpy_max_size") or None),
-            bit_rate=st.get("scrcpy_bit_rate") or None,
-            video_codec=(st.get("scrcpy_video_codec") or None),
-            stay_awake=st.get("scrcpy_stay_awake", True),
-            turn_screen_off=st.get("scrcpy_turn_screen_off", False),
+            stay_awake=bool(st.get("scrcpy_stay_awake", False)),
+            turn_screen_off=bool(st.get("scrcpy_turn_screen_off", False)),
             record=record,
             record_format=record_format,
-            display_id=display_id,
+            display_id=_picked_display(display_id),
             video_source=("camera" if camera else None),
             camera_facing=(camera or None),
+            render_driver=("software" if self._opt["soft"] else None),
             keyboard_mode=self._kb_mode(),
-            window_title=(self.session_dict or {}).get("name") or "turboadb",
         )
-        # Camera mirroring is a video-source operation; screen mirroring and
-        # recordings use the complete user-selected audio profile.
-        self._apply_audio_options(opts, allow_audio=not bool(camera) and not self._fixed_display,
-                                  compat=compat)
-        self._tune(opts, native=self._runs_like_native(compat, display_id))
-        if compat:
-            self._limit_bit_rate(opts, _HEAD_UNIT_BIT_RATE)
-        self._apply_video_budget(opts)
-        self._launch_opts = opts  # a parallel recorder copies its video settings
+        self._apply_audio_options(opts, allow_audio=self._start_allows_audio(requested))
+        self._launch_opts = opts
         self._no_picture_asked = False
         self._dismiss_next_step()
-        self.log.emit(self._audio_line(opts))
         if camera:
             self.status.setText(f"Camera ({camera}) — live view")
-        if opts.render_driver == "software":
-            self.log.emit(
-                "[INFO] using software rendering (Remote Desktop / "
-                "GPU-less) — capped to keep it smooth"
-            )
         if opts.keyboard_mode == "uhid":
             self.log.emit(
                 "[WARNING] keyboard = UHID (explicitly selected). Most "
@@ -5304,14 +4762,13 @@ class MirrorPanel(QWidget):
             tempfile.gettempdir(),
             f"turboadb-scrcpy-{os.getpid()}-{id(self):x}-{time.monotonic_ns()}.log",
         )
-        self._compat = compat
         self._embed_on = do_embed
         self._separate_hwnd = None
         self._launch_spec = requested
         self._launch_pending = True
         self._cancel_launch = False
         self.status.setText("Launching scrcpy…")
-        self._launch_thread = _MirrorLaunchThread(self.handler, opts, compat, self._log_path)
+        self._launch_thread = _MirrorLaunchThread(self.handler, opts, self._log_path)
         # Parked: the previous worker may still be returning when a queued start
         # replaces this reference.  Bound methods (not lambdas) are disconnected
         # by Qt if the panel is deleted before the result arrives.
@@ -5472,6 +4929,10 @@ class MirrorPanel(QWidget):
                 "and mouse work DIRECTLY in that window, exactly like "
                 "plain scrcpy"
             )
+        if self._rec_mode == "integrated" and self._recording:
+            disp = getattr(self, "_rec_display_id", None)
+            disp_str = f" Display {disp}" if disp is not None else ""
+            self._set_record_status(f"● Recording{disp_str} → {self._rec_path}")
 
     def _on_mirror_launch_failed(self, error):
         queued = getattr(self, "_queued_start", None)
@@ -5544,16 +5005,14 @@ class MirrorPanel(QWidget):
 
     def _report_video_size(self) -> None:
         """Say once what the device is really encoding: a screen that looks
-        soft on a large display shows here whether its video was reduced (by
-        a setting, or by scrcpy after the device's encoder refused the size)."""
+        soft on a large display shows here whether scrcpy reduced its video
+        (after the device's encoder refused the full size)."""
         found = _video_size_in_log(_read_log_tail(self._scrcpy, 4096))
         if not found:
             return
         self._video_reported = True
         self._no_picture_retried = False  # a picture came: a later start may retry again
-        opts = self._launch_opts
-        rate = f" at {opts.bit_rate} bit/s" if opts is not None and opts.bit_rate else ""
-        self.log.emit(f"[INFO] screen video: {found[0]}x{found[1]}{rate}")
+        self.log.emit(f"[INFO] screen video: {found[0]}x{found[1]}")
 
     def _follow_video_shape(self) -> None:
         """Take the video's shape from scrcpy's newest "Texture" line.  The
@@ -5675,7 +5134,7 @@ class MirrorPanel(QWidget):
         if running and not self._became_ready and ran_s > self._STARTUP_TIMEOUT:
             if self._rec_mode == "integrated":
                 action = "failing the recording start"
-            elif self._retry_count >= 2 or self._retries_on_hold():
+            elif self._retry_count >= self._RETRIES or self._retries_on_hold():
                 action = "giving up"  # (_retry_or_show_scrcpy_failure says why)
             else:
                 action = "retrying"
@@ -5734,23 +5193,23 @@ class MirrorPanel(QWidget):
 
         self._retry_or_show_scrcpy_failure(err)
 
-    def _retry_or_show_scrcpy_failure(self, error):
-        """Recover immediate launch errors and early process exits uniformly.
+    # A failed start is tried once more with the very same command line (the
+    # first start after adb's server came up can lose a race with it); then
+    # scrcpy's own error is shown.  Nothing is changed for a retry.
+    _RETRIES = 1
 
-        Previously only a process that had already spawned used the retry
-        ladder; an ADB/server race reported directly by the launch worker made
-        the user press Start again manually.  Both cases now get the same
-        automatic warm-up and IVI-compatible fallback.
-        """
+    def _retry_or_show_scrcpy_failure(self, error):
+        """Recover immediate launch errors and early process exits uniformly:
+        the same start once more, then scrcpy's error and what to do next.
+
+        One exception: a device that gives no audio of the kind asked for
+        (with --require-audio, a head unit's car playback, scrcpy ends): the
+        screen starts again without audio, said once, and not counted."""
         tail = " ".join(str(error or "").splitlines()[-2:])[:200] or "no output from scrcpy"
         opts = self._launch_opts  # the options of the start that failed
         if opts is not None and not opts.no_audio and not self.__dict__.get("_audio_refused"):
             failure = scrcpy_failure(str(error or ""))
             if failure["kind"] in AUDIO_FAILURES:
-                # The device gives no audio of that source (car playback
-                # needs Android 13, say): with --require-audio scrcpy ends.
-                # The screen is what this panel is for, so it starts again
-                # without audio, said once, and not counted as a retry.
                 self._audio_refused = failure["error"] or "audio failed"
                 self.log.emit(
                     f"[WARNING] scrcpy: no audio from this device ({self._audio_refused}); "
@@ -5758,63 +5217,16 @@ class MirrorPanel(QWidget):
                 self.status.setText("Starting the screen without audio…")
                 self._schedule_retry(300, self._retry_start)
                 return
-        renderer_failed = (
-            not self._avoid_opengl
-            and opts is not None
-            and str(opts.render_driver or "").lower() == "opengl"
-            and _renderer_failed(error)
-        )
-        if renderer_failed:
-            # scrcpy could not create an OpenGL renderer on this PC (a missing
-            # or broken driver): the retries, and later starts, use scrcpy's
-            # default renderer instead.
-            self._avoid_opengl = True
-            self.log.emit(
-                "[INFO] scrcpy could not use OpenGL on this PC; "
-                "using its default renderer instead"
-            )
-        elif (
-            not self._opt["soft"]
-            and opts is not None
-            and not opts.render_driver
-            and _renderer_failed(error)
-        ):
-            # Not even scrcpy's default renderer runs here (a remote session
-            # with no usable graphics): the retries draw in software.
-            renderer_failed = True
-            self._opt["soft"] = True
-            box = self.__dict__.get("act_soft")
-            if box is not None:
-                box.setChecked(True)
-            self.log.emit(
-                "[INFO] scrcpy could not use this PC's graphics; using software rendering instead"
-            )
         tries = getattr(self, "_retry_count", 0)
         self._retry_error = error  # what a retry that is put on hold reports
-        if tries < 2 and self._retries_on_hold():
+        if tries < self._RETRIES and self._retries_on_hold():
             self._give_up_scrcpy_start(error, tries + 1, hidden=True)
             return
-        if tries == 0:
-            self._retry_count = 1
-            self.log.emit(f"[WARNING] scrcpy didn't start ({tail}); retrying…")
-            self.status.setText(
-                "Retrying with scrcpy's default renderer…"
-                if renderer_failed
-                else "scrcpy is waiting for ADB — retrying…"
-            )
+        if tries < self._RETRIES:
+            self._retry_count = tries + 1
+            self.log.emit(f"[WARNING] scrcpy didn't start ({tail}); trying once more…")
+            self.status.setText("scrcpy is waiting for ADB — trying once more…")
             self._schedule_retry(900, self._retry_start)
-            return
-        if tries == 1:
-            self._retry_count = 2
-            # The last rung changes the video only.  Where the screen goes
-            # after that (a separate window, screencap) is the user's choice:
-            # _offer_next_step asks.
-            overrides = {"compat": True}
-            self.log.emit(
-                "[WARNING] scrcpy still didn't start; retrying with IVI-compatible video…"
-            )
-            self.status.setText("Retrying with IVI-compatible video…")
-            self._schedule_retry(900, lambda spec=overrides: self._retry_start(**spec))
             return
         self._give_up_scrcpy_start(error, tries + 1)
 
@@ -5926,12 +5338,9 @@ class MirrorPanel(QWidget):
                 pass
 
     def _start_again(self) -> None:
-        """Start the same screen again, as the user's Options now say: the
-        compat mode a retry chose for itself is not kept (it stays where the
-        user turned it on)."""
+        """Start the same screen again, as the user's Options now say."""
         spec = dict(self._launch_spec or {})
         spec.pop("_retry", None)
-        spec.pop("compat", None)
         self.start(**spec)
 
     def _switch_to_screencap(self) -> None:
@@ -6028,9 +5437,10 @@ class MirrorPanel(QWidget):
             )
         else:
             hint = (
-                "Tips: tick “compat (IVI)” and “software render (RDP)”, use a "
-                "separate window (untick embed), and try a specific display. "
-                "The exact scrcpy command is at the top of the log below."
+                "scrcpy's own words are below, with the exact command at the top. "
+                "Try a separate window (Options → untick “Show screen inside this "
+                "tab”) or another display; on a PC with no usable graphics (some "
+                "Remote Desktop sessions), Options → Software rendering."
             )
         lab = QLabel(hint)
         lab.setWordWrap(True)
@@ -6053,7 +5463,7 @@ class MirrorPanel(QWidget):
             self._stop_embed_timer()
             self.status.setText(
                 "scrcpy exited before it could be embedded. "
-                "Try compat mode, or “Open in window”. Over Remote "
+                "Try “Open in window”. Over Remote "
                 "Desktop, scrcpy may need a local GPU."
             )
             # The monitor owns process-exit classification and retry. Clearing
@@ -6326,6 +5736,8 @@ class MirrorPanel(QWidget):
     def _display_stopped_notice(self):
         """Report that stopping the viewer never asks the recorder to finish."""
         self.status.show()
+        if self._recording and self._rec_mode == "integrated":
+            return  # (the screen starts again, recording it: its own line follows)
         if self._recording:
             self._set_record_status(
                 "Display stopped. Recording continues — click “■ Stop recording” to save."
@@ -6420,7 +5832,7 @@ class MirrorPanel(QWidget):
         """Request recording finalization without freezing a closing tab."""
         if not self._recording:
             return
-        if self._rec_mode in ("integrated", "parallel"):
+        if self._rec_mode == "integrated":
             # scrcpy itself is recording: close it through the parked, clean
             # stop path (WM_CLOSE / Ctrl+Break, then a long wait).  The plain
             # viewer stop (5 s, then kill) truncated the MP4 when a tab was
@@ -6443,11 +5855,6 @@ class MirrorPanel(QWidget):
         if thread_running(launch_thread):
             launch_thread.cancel()
             self._cancel_launch = True
-        # A recorder still launching stops itself once it has started (its
-        # result would otherwise reach a deleted panel and never be closed).
-        rec_launch = self._rec_launch_thread
-        if thread_running(rec_launch):
-            rec_launch.cancel()
         if self._key_batcher is not None:
             self._key_batcher.stop()
         self._disconnect_focus_tracking()
@@ -6474,7 +5881,6 @@ class MirrorPanel(QWidget):
             "_dt",
             "_rec_wait",
             "_rec_thread",
-            "_rec_launch_thread",
             "_launch_thread",
             "_mirror_stop_thread",
         )

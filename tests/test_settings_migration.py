@@ -38,10 +38,13 @@ def test_a_new_install_uses_12pt_terminals_and_the_scrcpy_renderer(monkeypatch, 
     assert settings_mod.get("screen_backend") == "scrcpy"
 
 
-def test_old_default_bitrate_moves_to_16m(monkeypatch, tmp_path):
-    # Older files wrote every default, including an 8M video bitrate.
-    _use_file(monkeypatch, tmp_path, {"theme": "dark", "scrcpy_bit_rate": "8M"})
-    assert settings_mod.get("scrcpy_bit_rate") == settings_mod.DEFAULTS["scrcpy_bit_rate"] == "16M"
+def test_the_old_keep_awake_default_moves_to_scrcpys_own(monkeypatch, tmp_path):
+    """Older files wrote every default, "keep the device awake" (on) too: the
+    screen now starts scrcpy as it is started by hand, which leaves it off."""
+    _use_file(monkeypatch, tmp_path, {"settings_version": 4, "scrcpy_stay_awake": True})
+    assert settings_mod.get("scrcpy_stay_awake") is False
+    _use_file(monkeypatch, tmp_path, {"settings_version": 5, "scrcpy_stay_awake": True})
+    assert settings_mod.get("scrcpy_stay_awake") is True  # ticked since: kept
 
 
 def test_current_file_keeps_chosen_values(monkeypatch, tmp_path):
@@ -50,7 +53,7 @@ def test_current_file_keeps_chosen_values(monkeypatch, tmp_path):
         {"settings_version": 3, "term_font_size": 13, "scrcpy_bit_rate": "8M"},
     )
     assert settings_mod.get("term_font_size") == 13
-    assert settings_mod.get("scrcpy_bit_rate") == "8M"
+    assert settings_mod.get("scrcpy_bit_rate") == "8M"  # (no longer used: left as it is)
     settings_mod.set("theme", "light")
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["settings_version"] == settings_mod.DEFAULTS["settings_version"]
@@ -58,13 +61,15 @@ def test_current_file_keeps_chosen_values(monkeypatch, tmp_path):
 
 
 def test_upgrade_is_recorded_so_a_later_choice_sticks(monkeypatch, tmp_path):
-    path = _use_file(monkeypatch, tmp_path, {"settings_version": 2, "scrcpy_bit_rate": "8M"})
-    assert settings_mod.get("scrcpy_bit_rate") == "16M"
+    path = _use_file(monkeypatch, tmp_path, {"settings_version": 2, "term_font_size": 10,
+                                             "scrcpy_stay_awake": True})
+    assert settings_mod.get("term_font_size") == 12
+    assert settings_mod.get("scrcpy_stay_awake") is False
     settings_mod.set("theme", "dark")
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["settings_version"] == settings_mod.DEFAULTS["settings_version"] == 4
-    settings_mod.set("scrcpy_bit_rate", "8M")
+    assert stored["settings_version"] == settings_mod.DEFAULTS["settings_version"] == 5
+    settings_mod.set("scrcpy_stay_awake", True)
     settings_mod.set("term_font_size", 10)
     monkeypatch.setattr(settings_mod, "_cache", None)
-    assert settings_mod.get("scrcpy_bit_rate") == "8M"
+    assert settings_mod.get("scrcpy_stay_awake") is True
     assert settings_mod.get("term_font_size") == 10

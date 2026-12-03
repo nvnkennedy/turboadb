@@ -1,5 +1,5 @@
-"""A failed screen start is retried a bounded number of times, never behind
-the user's back.
+"""A failed screen start is tried once more, with the same command line, never
+behind the user's back.
 
 - The startup watchdog kills a scrcpy that shows no window in time. Its retry
   used to wait for that kill and then replay as a fresh start, which reset the
@@ -57,8 +57,8 @@ class _Launch:
 
     made = []
 
-    def __init__(self, handler, opts, compat, log_path):
-        self.opts, self.compat = opts, compat
+    def __init__(self, handler, opts, log_path):
+        self.opts = opts
         self.done, self.fail = _Signal(), _Signal()
         _Launch.made.append(self)
 
@@ -170,7 +170,7 @@ def _close_wall(qapp, wall):
         qapp.processEvents()
 
 
-def test_a_scrcpy_the_watchdog_kills_still_climbs_the_retry_ladder(qapp, mp, monkeypatch):
+def test_a_scrcpy_the_watchdog_kills_is_tried_once_more_then_reported(qapp, mp, monkeypatch):
     panel = mp.MirrorPanel(_Handler(), {"name": "car"}, dispatcher=_NullDispatcher())
     opened, failed, logs = _instrument(panel, monkeypatch)
     try:
@@ -187,14 +187,16 @@ def test_a_scrcpy_the_watchdog_kills_still_climbs_the_retry_ladder(qapp, mp, mon
         assert len(_Launch.made) == 2
         assert panel._retry_count == 1  # still the first retry, not a fresh start
 
+        # the same command again (no "compatible" video of TurboADB's own)
+        first, retry = (launch.opts.to_args() for launch in _Launch.made)
+        title = first.index("--window-title")
+        assert first[:title] == retry[:title] and first[title + 2:] == retry[title + 2:]
+
         _Launch.made[-1].fail.emit("adb: device offline")  # the retry fails too
         _pump(qapp, 100)
-        assert len(_Launch.made) == 3 and _Launch.made[-1].compat is True  # IVI rung
-        _Launch.made[-1].fail.emit("adb: device offline")  # so does the last rung
-        _pump(qapp, 100)
-        assert len(_Launch.made) == 3  # no fourth try: the error is shown
+        assert len(_Launch.made) == 2  # no third try: the error is shown
         assert failed == ["adb: device offline"] and panel._retry_count == 0
-        assert any("could not start after 3 attempts" in line for line in logs)
+        assert any("could not start after 2 attempts" in line for line in logs)
         assert opened and not panel.is_active() and not panel.btn_mirror.isHidden()
     finally:
         panel.close_panel()

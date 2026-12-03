@@ -346,7 +346,8 @@ def test_a_hidden_wall_slows_its_tiles_polling_without_stopping_them(qapp):
 
 def test_a_tile_retries_inside_the_wall_and_reports_without_a_dialog(qapp, monkeypatch):
     """Issue: the last retry rung dropped embedding, so a failing tile opened a
-    free-floating scrcpy window, and each failure stacked a modal log dialog."""
+    free-floating scrcpy window, and each failure stacked a modal log dialog.
+    The one retry is the same start, still inside the tile."""
     pytest.importorskip("PyQt5")
     from PyQt5.QtCore import Qt
 
@@ -363,16 +364,14 @@ def test_a_tile_retries_inside_the_wall_and_reports_without_a_dialog(qapp, monke
         monkeypatch.setattr(panel, "_schedule_retry", lambda ms, cb: retries.append(cb))
         monkeypatch.setattr(panel, "start", lambda **kwargs: starts.append(kwargs))
         monkeypatch.setattr(panel, "_open_scrcpy_log", lambda err: opened.append(err))
-        panel._launch_spec = {"display_id": 2, "compat": False, "embed": True}
+        panel._launch_spec = {"display_id": 2, "embed": True}
 
-        panel._retry_count = 1  # the compatibility rung
+        panel._retry_count = 0  # the one retry: the same start
         panel._retry_or_show_scrcpy_failure("no encoder")
         retries.pop()()
-        assert starts == [
-            {"display_id": 2, "compat": True, "embed": True, "_retry": True}
-        ]
+        assert starts == [{"display_id": 2, "embed": True, "_retry": True}]
 
-        panel._retry_count = 2  # out of retries: report, never open a dialog
+        # out of retries: report, never open a dialog
         panel._retry_or_show_scrcpy_failure("no encoder")
         qapp.processEvents()
         assert opened == [] and not retries
@@ -804,14 +803,17 @@ def test_keys_typed_on_a_tile_go_to_its_display(qapp):
         panel.close()
 
 
-def test_the_wall_shares_one_video_budget_between_its_tiles(qapp, monkeypatch):
+def test_every_tile_runs_scrcpys_own_video(qapp, monkeypatch):
+    """A tile's scrcpy is started as by hand: its display, no sound of its own
+    (several play at once), and no bit rate (the wall used to share one out
+    between its tiles); a bit rate left in an old settings file is ignored."""
     pytest.importorskip("PyQt5")
     import turboadb.gui.mirror_panel as mp
 
     launched = []
 
     class Launch:
-        def __init__(self, handler, opts, compat, log_path):
+        def __init__(self, handler, opts, log_path):
             launched.append(opts)
             self.done = self.fail = _Signal()
 
@@ -826,25 +828,27 @@ def test_the_wall_shares_one_video_budget_between_its_tiles(qapp, monkeypatch):
 
     monkeypatch.setattr(mp, "_MirrorLaunchThread", Launch)
     monkeypatch.setattr(mp, "park_thread", lambda thread: None)
-    # the budget is scrcpy's: tiles that run it, as on Windows (elsewhere a
-    # tile shows ADB screencap frames)
+    # tiles that run scrcpy, as on Windows (elsewhere a tile shows ADB
+    # screencap frames)
     monkeypatch.setattr(mp.MirrorPanel, "embeds_scrcpy", staticmethod(lambda: True))
+    monkeypatch.setattr(
+        mp.settings_mod, "load", lambda: {"scrcpy_bit_rate": "2M", "scrcpy_max_size": 1024}
+    )
     wall = _wall([{"id": 0, "size": "1920x720"}, {"id": 2}, {"id": 3}])
     try:
-        # shared by pixels: an unknown size counts as 1080p
-        assert [wall.tile_bit_rate(tile) for tile in wall._tiles] == ["10M", "15M", "15M"]
+        assert not hasattr(wall, "tile_bit_rate")
         wall._tiles[1].panel.start()
-        assert launched[-1].bit_rate == "15M" and launched[-1].display_id == 2
-        # a lower bit rate chosen in Settings is never raised
-        monkeypatch.setattr(
-            mp.settings_mod, "load", lambda: {"scrcpy_bit_rate": "2M", "scrcpy_stay_awake": True}
-        )
-        wall._tiles[2].panel.start()
-        assert launched[-1].bit_rate == "2M"
-        # Device Control (no budget) keeps the full rate
+        args = launched[-1].to_args()
+        assert launched[-1].display_id == 2 and args[:2] == ["--display-id", "2"]
+        assert "--no-audio" in args
+        assert not any(a.startswith(("--video-bit-rate", "--max-size", "--max-fps",
+                                     "--render-driver", "--video-codec")) for a in args)
+        wall._tiles[0].panel.start()  # display 0: the default one, no --display-id
+        assert "--display-id" not in launched[-1].to_args()
+        # Device Control: the same, with the device's sound
         panel = mp.MirrorPanel(_WallHandler(), {"name": "ivi"}, dispatcher=_NullDispatcher())
         panel.start()
-        assert launched[-1].bit_rate == "2M"
+        assert launched[-1].bit_rate is None and launched[-1].max_size is None
         panel._launch_pending = False
         panel.close_panel()
         panel.close()
@@ -863,8 +867,8 @@ def test_a_tile_never_builds_the_options_popover(qapp):
         assert not any(p._options_built for p in panels)
         assert panels[0].btn_opts.menu().isEmpty()
         # asking for a popover control builds it, with the panel's current options
-        panels[1]._set_option("compat", False)
-        assert panels[1].act_compat.isChecked() is False and panels[1]._options_built
+        panels[1]._set_option("embed", False)
+        assert panels[1].act_embed.isChecked() is False and panels[1]._options_built
         panels[1].act_soft.setChecked(True)
         assert panels[1]._opt["soft"] is True
         assert panels[1].btn_ivi.isHidden()  # a locked tile offers no "All displays"
@@ -884,7 +888,7 @@ def test_the_screencap_setting_shows_the_screen_with_screencap_frames(qapp, monk
     monkeypatch.setattr(screencap_view.ScreencapView, "start", lambda self: started.append(self))
 
     class Launch:
-        def __init__(self, handler, opts, compat, log_path):
+        def __init__(self, handler, opts, log_path):
             launched.append(opts)
             self.done = self.fail = _Signal()
 
@@ -941,7 +945,7 @@ class _FakeLaunch:
 
     launched = []
 
-    def __init__(self, handler, opts, compat, log_path):
+    def __init__(self, handler, opts, log_path):
         _FakeLaunch.launched.append(opts)
         self.done = _Signal()
         self.fail = _Signal()

@@ -3,9 +3,9 @@ A device's playback audio through scrcpy, with no window and no video: the
 automotive audio of head units, for a program that holds TurboADB and for
 ``turboadb audio``.
 
-scrcpy runs with exactly the configuration confirmed on the head units::
+scrcpy runs with exactly the configuration the head units run with::
 
-    --audio-source=playback --audio-dup --require-audio --audio-buffer=50
+    --audio-source=playback --audio-dup --require-audio
 
 (:data:`turboadb.config.AUTOMOTIVE_AUDIO_ARGS`), plus ``--no-video
 --no-window --no-control``, ``--no-audio-playback`` (unless *play*), and
@@ -22,7 +22,7 @@ where to record:
   that cannot open the pipe makes the capture start again recording to a
   file it reads as it grows (a ``warning`` event says so).
 * ``format="opus"``: scrcpy's own default codec (Opus), nothing added to the
-  four options; scrcpy writes *out* itself; small, and no live samples (they
+  three options; scrcpy writes *out* itself; small, and no live samples (they
   would have to be decoded first).
 
 Each step is an event, a dict with ``"event"`` and ``"time"`` (epoch

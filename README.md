@@ -16,6 +16,8 @@
 
 ---
 
+> **6.8.0:** the screen starts scrcpy as you would start it by hand - only the serial, the display you picked, the window flags and the audio (a head unit's car playback: `--audio-source=playback --audio-dup --require-audio`); no forced OpenGL renderer, bit rate or compatibility profile any more, so an embedded picture keeps moving; audio is on or off and a change restarts the running screen in place; recording is scrcpy's own `--record`; Settings › adb & scrcpy opens in front of Settings.
+>
 > **6.7.0:** the newest adb and scrcpy run, also over an older path set in Settings ("Use exactly this copy" keeps one); a device tab starts the scrcpy Settings names now; a head unit's screen forwards its sound (car playback) in Compatibility mode too; scrcpy updates also where GitHub's API is blocked or used up, through the Windows proxy settings when needed, or through winget, and say why when they can't (`turboadb tools doctor` shows each step towards Google and GitHub); an embedded screen that stays black is started again once, its scrcpy log kept.
 >
 > **6.6.0:** adb and scrcpy keep to their newest releases by themselves (once a day, without stopping the adb server, also embedded), `turboadb update` / `version` / `tools status`, the head units' playback audio (`turboadb scrcpy --automotive-audio`, `turboadb audio` for a program that holds TurboADB), scrcpy's own error instead of "started", and each device's serial in the sidebar.
@@ -73,7 +75,7 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-6.7.0-win64.exe`** from the
+1. Download **`TurboADB-6.8.0-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
@@ -86,7 +88,7 @@ TurboADB is published on GitHub Releases, not on PyPI, so pip installs the wheel
 attached to the release:
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl
 ```
 
 On Windows this already includes the app: the package carries the same
@@ -96,7 +98,7 @@ replace the packaged file). To run the GUI from the Python code instead — on
 Linux or macOS, for example — add the GUI extra:
 
 ```bash
-pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl"
+pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl"
 ```
 
 Then use any of: `turboadb-gui` (the app), `turboadb <command>` (the CLI), or
@@ -183,7 +185,7 @@ abort a run.
   and **Capture bugreport…**.
 - **Device type** — TurboADB detects Android Automotive, an infotainment head
   unit, TV, watch, tablet or phone and shows it in the terminal's welcome banner.
-  Cars get the IVI-compatible screen profile and the **IVI Displays** tab.
+  Cars get their screen's sound as car playback and the **IVI Displays** tab.
 - **Themes** — Graphite (dark) and Porcelain (light) by default, plus Ocean /
   Sky (navy and crisp blue-white), Dusk / Lavender (violet), Evergreen /
   Meadow (green), Black / White, Slate / Mist (cool blue-grey), Night / Paper (a warm
@@ -515,9 +517,16 @@ dev.keyevent("enter")
 
 ## Mirroring (scrcpy)
 
-Mirror in its own window or embedded in the tab. A **compatibility mode**
-(software decode, forced tunnel host/port, UHID keyboard) handles IVI units that
-choke on the defaults, and it works through a remote adb server.
+Mirror in its own window or embedded in the tab, also through a remote adb
+server. TurboADB starts scrcpy as it runs when you start it by hand: scrcpy's
+own video, renderer and audio defaults. It adds only the device's serial, the
+display you picked (none for the default display), the window flags that let
+it place an embedded screen (`--window-title`, `--window-borderless`,
+`--window-x/-y`, and `--raw-key-events` so digits and punctuation typed into an
+embedded window reach the device)
+and the audio below. Every start says in the log which scrcpy and adb run and
+the audio options it gave scrcpy. A start that fails is tried once more with
+the very same command, then scrcpy's own error is shown.
 
 **GUI** — open **Device Control**, pick a display, then press **Start screen**
 to show it in the tab or **Separate window** (**Screen ▾** beside the section
@@ -530,18 +539,18 @@ whichever shows the screen larger for your window and the screen's shape.
 The display picker lists every display by number, name and size (for example
 `Display 2 · Instrument cluster · 1920x720`) as soon as the device connects.
 TurboADB asks Android over adb for them, so connecting never starts scrcpy.
-**Options** holds audio forwarding and its source, **Compatibility mode (IVI /
-automotive)**, software rendering, the keyboard mode (Standard SDK or UHID
-hardware keyboard), **Device camera** with Back / Front — the device's own camera
-instead of its screen, needing scrcpy 2.2+ and Android 12+ — **Manage
-displays…** and **All displays**. Audio needs Android 11+; tune codec, bitrate
-and latency in **Settings → scrcpy**. On a head unit (and in Compatibility
-mode) the device's sound is forwarded as **car playback**
-(`--audio-source=playback --audio-dup --require-audio --audio-buffer=50`, the
-configuration confirmed on head units), and every start says in the log what
-audio it asked for, or why it has none. An embedded screen that reaches the
-device but stays black is started again once; its scrcpy log is kept in
-`~/.turboadb/logs`.
+**Options** holds audio forwarding, software rendering (`--render-driver=software`,
+only when ticked: for a PC with no usable graphics), the keyboard mode (Standard
+SDK or UHID hardware keyboard), **Device camera** with Back / Front — the device's
+own camera instead of its screen, needing scrcpy 2.2+ and Android 12+ — **Manage
+displays…** and **All displays**. **Audio** is on or off (the speaker button, or
+Options): on a head unit (Android Automotive, or an infotainment head unit) the
+device's sound is forwarded as **car playback**, exactly `--audio-source=playback
+--audio-dup --require-audio`, as head units are started by hand; on any other
+device scrcpy forwards it by default (no audio option); off is `--no-audio`.
+Changing it while the screen runs starts the screen again by itself, in place.
+Audio needs Android 11+. An embedded screen that reaches the device but stays
+black is started again once; its scrcpy log is kept in `~/.turboadb/logs`.
 
 **All displays at once** — cars, and any device with several displays, get an
 **IVI Displays** tab (**Displays** on other devices) that shows every display
@@ -561,14 +570,14 @@ scrcpy → Screen renderer → ADB screencap** (or **Options → Renderer** on o
 screen) shows the device through `adb screencap` instead: it finds the display
 through `dumpsys display`, streams frames over one adb connection (a few frames a
 second), and still supports tap, drag, long-press, scrolling and typing.
-**Record** records on the device with `screenrecord` instead, so it works without scrcpy too.
+With it, **Record** records on the device with `screenrecord`, so it works without scrcpy too.
 
 **CLI**:
 
 ```bash
-turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M
-turboadb -s SERIAL scrcpy --bit-rate 16M --audio-source playback --audio-dup
-turboadb -s SERIAL scrcpy --no-control --turn-screen-off
+turboadb -s SERIAL scrcpy                     # scrcpy's own defaults, as by hand
+turboadb -s SERIAL scrcpy --automotive-audio  # a head unit's car playback
+turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M   # only when you ask
 turboadb -s SERIAL scrcpy --video-source camera --camera-facing front
 ```
 
@@ -583,9 +592,13 @@ sess.wait()          # blocks until the scrcpy window closes
 ## Screenshots & recording
 
 **GUI** — **Screenshot** at the right end of the section tabs (or the screenshot
-icon in Device Control); **Record…** in the Device Control screen toolbar. If
-the screen is already live, a second, windowless recorder runs beside it, so the
-view never restarts, and stopping saves a playable MP4. Closing TurboADB while
+icon in Device Control); **Record…** in the Device Control screen toolbar.
+Recording is scrcpy's own `--record`: Record starts the screen again with
+`--record <file>.mp4` (video and sound in one MP4, as scrcpy records; with no
+screen running it starts the screen recording), and **Stop recording** closes
+that scrcpy, so the MP4 is finished, and starts the screen again without it.
+One scrcpy, one encoder on the device. With the ADB screencap renderer the
+device records instead (`screenrecord`, no sound). Closing TurboADB while
 a recording runs or is still being saved waits for it: a dialog names the
 file, and **Close without saving** is the way out.
 
@@ -790,7 +803,7 @@ The device type comes from the device itself: Android Automotive OS reports the
 `ro.build.characteristics`); an infotainment head unit running ordinary Android
 has no telephony feature and a natively landscape display; TVs, watches and
 tablets report their own feature or characteristic. Both car kinds set
-`automotive`, which selects the IVI-compatible screen profile in the GUI.
+`automotive`, which gives a screen's sound as car playback in the GUI.
 
 ## Remote devices
 
@@ -1090,12 +1103,13 @@ whole API, and examples for Python, Delphi and C#.
 
 - `device_info()` flags `automotive` for Android Automotive OS and for head units
   running ordinary Android (see `device_kind()` in Device info); the GUI then
-  uses the IVI-compatible screen profile and adds the **IVI Displays** tab, which
+  forwards the screen's sound as car playback and adds the **IVI Displays** tab, which
   shows every display (centre stack, cluster, passenger) side by side, each
   stopped until you start it (or **Start all**).
 - `list_displays()` names each display (`Instrument cluster`, `Passenger`) and
   asks Android over adb; pass `method="scrcpy"` for scrcpy's own list.
-- If the default mirror fails, use **compatibility mode** (scrcpy's own defaults, H.264).
+- The screen runs scrcpy exactly as it runs when started by hand; if it fails,
+  the log window shows scrcpy's own words and the exact command.
 - `bootloader` / `sideload` reboots warn hard — many head units have no on-screen
   recovery UI and can get stuck.
 - Calculator / Camera / Play Store are often absent; launchers fall back and the

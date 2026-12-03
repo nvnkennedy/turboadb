@@ -264,9 +264,12 @@ def test_settings_dialog(qapp):
     assert isinstance(res, dict)
     assert res["theme"] == "light"
     assert "term_font" in res
-    assert "scrcpy_bit_rate" in res
     assert res["scrcpy_audio"] is True
-    assert res["scrcpy_audio_source"] in {"output", "playback", "mic", "voice-call-downlink", "voice-performance"}
+    assert res["scrcpy_stay_awake"] is False  # scrcpy's own default
+    # scrcpy's video and audio are its own: none of the old tuning is offered
+    for retired in ("bit_rate", "max_size", "codec", "audio_source", "audio_codec",
+                    "audio_bit_rate", "audio_buffer", "audio_output_buffer", "audio_dup"):
+        assert not hasattr(dlg, retired), retired
     assert hasattr(dlg, "audio_enabled")
     assert hasattr(dlg, "font_combo")
     assert set(dlg._theme_buttons) == set(theme.theme_names())
@@ -527,7 +530,7 @@ def test_mirror_panel_display_actions(qapp, monkeypatch):
             return [{"id": 0, "size": "1080x2400"}, {"id": 1, "size": "1920x720"}]
         def screenshot(self, path=None, display_id=None, safe=False):
             return b"\x89PNG\r\n\x1a\n"
-        def mirror(self, opts, compat=False, safe=False):
+        def mirror(self, opts, log_path=None, safe=False):
             return None
 
     mp = MirrorPanel(MockHandler(), {"name": "mock"})
@@ -556,35 +559,33 @@ def test_mirror_panel_display_actions(qapp, monkeypatch):
     mp._select_and_mirror(1)
     assert started_display == [1]
 
-    # Recording must not start a second hidden scrcpy session: that window
-    # steals focus from the interactive mirror.  Device-side recording retains
-    # keyboard control in the active display session.
+    # Record: never a second, hidden scrcpy (its window stole the focus, and
+    # it took a second encoder on the device).  The screen's own scrcpy
+    # records it (--record): with no screen yet, the screen starts recording.
     import turboadb.gui.mirror_panel as mirror_mod
     monkeypatch.setattr(
         mirror_mod.QFileDialog,
         "getSaveFileName",
         lambda *_args, **_kwargs: ("test_rec.mp4", "MP4 video (*.mp4)"),
     )
-    started = []
-    mp._record_device = lambda path, display_id=None: started.append((path, display_id))
+    device, starts = [], []
+    mp._record_device = lambda path, display_id=None: device.append((path, display_id))
+    mp.start = lambda **kwargs: starts.append(kwargs)
     mp._begin_record(display_id=1)
-    assert started == [("test_rec.mp4", 1)]
+    assert device == []
+    assert starts[-1]["display_id"] == 1 and starts[-1]["record"] == "test_rec.mp4"
     mp._recording = False
 
-    # With an active mirror, a second windowless scrcpy records alongside it:
-    # the live screen is never stopped, restarted or re-embedded.
+    # With an active mirror, the same screen is started again with --record.
     class Session:
         running = True
 
     mp._scrcpy = Session()
-    mp._launch_spec = {"display_id": 1, "compat": False, "embed": True, "camera": None}
-    stopped, parallel = [], []
-    mp.stop = lambda: stopped.append(True)
-    mp._start_parallel_record = lambda path, display_id: parallel.append((path, display_id))
+    mp._launch_spec = {"display_id": 1, "embed": True, "camera": None}
     mp._begin_record(display_id=1)
-    assert stopped == []
-    assert parallel == [("test_rec.mp4", 1)]
-    assert mp._queued_start is None
+    assert device == []
+    assert starts[-1] == {"display_id": 1, "embed": True, "camera": None,
+                          "record": "test_rec.mp4", "record_format": None}
     mp._scrcpy = None
     mp._recording = False
     mp.close()
@@ -603,7 +604,7 @@ def test_scrcpy_launch_worker_does_not_add_an_adb_preflight(qapp):
             return "session"
 
     result = []
-    worker = _MirrorLaunchThread(Handler(), ScrcpyOptions(), False, "test.log")
+    worker = _MirrorLaunchThread(Handler(), ScrcpyOptions(), "test.log")
     worker.done.connect(result.append)
     worker.run()
     assert result == ["session"]
@@ -631,11 +632,10 @@ def test_popout_action_is_persistent_and_preserves_separate_mode(qapp):
         panel._popout_mirror()
         assert starts == [{"embed": False}]
 
-        panel._launch_spec = {"display_id": 2, "compat": False, "embed": False}
+        panel._launch_spec = {"display_id": 2, "embed": False}
         panel._retry_start()
         assert starts[-1] == {
             "display_id": 2,
-            "compat": False,
             "embed": False,
             "_retry": True,
         }
@@ -653,10 +653,9 @@ def test_mirror_start_queues_while_previous_session_is_stopping(qapp):
     panel = MirrorPanel(Handler(), {"name": "mock"})
     try:
         panel._stopping_mirror = True
-        panel.start(display_id=2, compat=True, embed=False)
+        panel.start(display_id=2, embed=False)
         assert panel._queued_start == {
             "display_id": 2,
-            "compat": True,
             "embed": False,
             "record": None,
             "record_format": None,

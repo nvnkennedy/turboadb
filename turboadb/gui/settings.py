@@ -43,17 +43,15 @@ FONT_SIZE_MAX = 40
 # Values of the "screen_backend" setting; the first is the default.
 SCREEN_BACKENDS = ("scrcpy", "screencap")
 
-# The audio source "Car playback (automotive)": scrcpy's playback audio exactly as
-# confirmed on head units (ScrcpyOptions.use_automotive_audio),
-# also in Compatibility mode, where the other sources stay off.
-AUTOMOTIVE_AUDIO_SOURCE = "automotive"
-AUTOMOTIVE_AUDIO_LABEL = "Car playback (automotive)"
-AUTOMOTIVE_AUDIO_TIP = ("--audio-source=playback --audio-dup --require-audio --audio-buffer=50: "
-                        "the car keeps playing, also in Compatibility mode")
+# The screen starts scrcpy as it is started by hand: scrcpy's own video and
+# renderer, and for its audio only on/off (a head unit's is car playback,
+# ScrcpyOptions.use_automotive_audio).  The video and audio tuning older files
+# hold (scrcpy_max_size, scrcpy_bit_rate, scrcpy_video_codec, scrcpy_audio_source
+# and the other scrcpy_audio_* values) is no longer offered: read, and ignored.
 
 DEFAULTS = {
     # Bumped when a stored value needs a one-time upgrade (see _load_cached).
-    "settings_version": 4,
+    "settings_version": 5,
     "theme": "dark",  # key from turboadb.gui.theme.THEMES
     # The most recent dark and light theme: the ribbon's dark/light toggle
     # returns to these (Graphite / Porcelain until another one is chosen).
@@ -72,18 +70,12 @@ DEFAULTS = {
     "adb_path_pinned": False,
     "scrcpy_path_pinned": False,
     "ffmpeg_path": "",  # blank = auto (cache/PATH); for the Webcam tab
-    "scrcpy_max_size": 0,  # 0 = native
-    "scrcpy_bit_rate": "16M",
-    "scrcpy_video_codec": "",  # "" = auto; h264 is most IVI-compatible
+    # The screen's sound (a head unit's as car playback, any other device's
+    # as scrcpy forwards it by default).
     "scrcpy_audio": True,
-    "scrcpy_audio_source": "output",  # whole device output → PC speakers
-    "scrcpy_audio_codec": "opus",
-    "scrcpy_audio_bit_rate": "128K",
-    "scrcpy_audio_buffer": 50,
-    "scrcpy_audio_output_buffer": 10,
-    "scrcpy_audio_dup": False,
+    # Asked for only when ticked: scrcpy's own default is neither.
     "scrcpy_turn_screen_off": False,
-    "scrcpy_stay_awake": True,
+    "scrcpy_stay_awake": False,
     "logcat_format": "threadtime",
     # How a device screen is shown: "scrcpy" (fast video) or "screencap"
     # (periodic `adb screencap` frames for builds where scrcpy doesn't work).
@@ -341,12 +333,14 @@ def _load_cached() -> dict:
             if version < DEFAULTS["settings_version"]:
                 # Older files store every default, so these values are the old
                 # defaults rather than choices; move them to the current ones.
-                if version < 3 and str(data.get("scrcpy_bit_rate") or "").upper() == "8M":
-                    data["scrcpy_bit_rate"] = DEFAULTS["scrcpy_bit_rate"]
                 # 10 pt was the terminal font default until 2.2.2; any other
                 # size is the user's own choice and stays.
                 if version < 4 and data.get("term_font_size") == 10:
                     data["term_font_size"] = DEFAULTS["term_font_size"]
+                # "Keep device awake" was on by default until the screen
+                # started scrcpy as it is started by hand (scrcpy: off).
+                if version < 5 and data.get("scrcpy_stay_awake") is True:
+                    data["scrcpy_stay_awake"] = DEFAULTS["scrcpy_stay_awake"]
                 # Record the upgrade so the next save stores the current version
                 # and a value chosen afterwards is never reset again.
                 data["settings_version"] = DEFAULTS["settings_version"]

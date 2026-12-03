@@ -7,9 +7,8 @@ really big and sharp, and scrcpy that installs itself.
   showing between them.
 - Only scrcpy's one host window is native now, and it swaps with the page.
 - Maximize view left a phone's picture the same size.
-- A display larger than 1080p got the bit rate meant for 1080p; a head unit was
-  cut down in size; every display tile got the same share of the wall, however
-  large it was, and a maximized one kept it.
+- The video is scrcpy's own (no bit rate, size or renderer of TurboADB's):
+  see test_scrcpy_like_by_hand.py.
 - Start with no scrcpy installed ended in an error until the tools were
   downloaded by hand.
 
@@ -64,8 +63,8 @@ class _Launch:
 
     made = []
 
-    def __init__(self, handler, opts, compat, log_path):
-        self.opts, self.compat = opts, compat
+    def __init__(self, handler, opts, log_path):
+        self.opts = opts
         self.done, self.fail = _Signal(), _Signal()
         _Launch.made.append(self)
 
@@ -371,144 +370,17 @@ def test_maximize_view_brings_back_only_what_it_hid(panel, qapp):
 
 
 # ---- the video -------------------------------------------------------------
-@pytest.mark.parametrize(
-    "size, compat, native",
-    [
-        ("1080x2400", False, False),  # a phone: small enough for OpenGL's filtering
-        ("1440x3200", False, False),
-        ("2560x1600", False, True),  # OpenGL would decode this in software
-        ("3840x2160", False, True),
-        ("1600x2560", False, True),  # a large tablet held upright
-        (None, False, True),  # unknown: what native does
-        ("1080x2400", True, True),  # the head-unit profile, whatever the shape
-    ],
-)
-def test_what_starts_like_native_scrcpy(panel, monkeypatch, size, compat, native):
-    monkeypatch.setattr(panel, "_selected_display_entry", lambda _d: {"size": size} if size else {})
-    assert panel._runs_like_native(compat, 0) is native
-
-
-def test_a_native_start_leaves_the_renderer_to_scrcpy(panel):
-    """Forcing OpenGL turned scrcpy's hardware decoding off."""
-    assert panel._tune(mp.ScrcpyOptions(no_audio=True), native=True).render_driver is None
-    assert panel._tune(mp.ScrcpyOptions(no_audio=True)).render_driver == "opengl"
-
-
-@pytest.mark.parametrize("rate, kept", [("32M", "16M"), ("50M", "16M"), ("16M", "16M"), ("8M", "8M")])
-def test_a_head_unit_is_not_asked_for_a_high_rate(panel, rate, kept):
-    opts = mp.ScrcpyOptions(bit_rate=rate)
-    panel._limit_bit_rate(opts, mp._HEAD_UNIT_BIT_RATE)
-    assert opts.bit_rate == kept
-
-
-def test_compat_keeps_a_large_display_whole(monkeypatch):
-    """scrcpy lowers the size itself, only if the device's encoder refuses, and
-    the profile forces nothing else that native scrcpy does not do."""
-    from turboadb import scrcpy as scrcpy_mod
-    from turboadb.config import ADBConfig
-    from turboadb.core import ADBHandler
-
-    seen = {}
-
-    def fake_launch(serial, opts, **_kw):
-        seen["opts"] = opts
-        return object()
-
-    monkeypatch.setattr(scrcpy_mod, "launch_scrcpy", fake_launch)
-    handler = ADBHandler(ADBConfig(adb_path="adb"), quiet=True)
-    monkeypatch.setattr(ADBHandler, "adb_path", "adb", raising=False)
-    handler.mirror(compat=True)
-    assert seen["opts"].max_size is None
-    assert seen["opts"].video_codec == "h264"
-    assert seen["opts"].max_fps is None and seen["opts"].force_adb_forward is False
-    assert seen["opts"].stay_awake is False and seen["opts"].no_audio is True
-    handler.mirror(mp.ScrcpyOptions(max_size=1600), compat=True)
-    assert seen["opts"].max_size == 1600  # a limit set on purpose stays
-
-
-def test_software_rendering_keeps_the_whole_video(panel):
-    """A 7200-wide head unit arrived as 1920x314 over Remote Desktop."""
-    panel._opt["soft"] = True
-    assert panel._tune(mp.ScrcpyOptions(no_audio=True)).max_size is None
-    assert panel._tune(mp.ScrcpyOptions(no_audio=True, max_size=1000)).max_size == 1000
-
-
 def test_the_log_says_what_the_device_really_encodes(panel, monkeypatch):
     logged = []
     panel.log.connect(logged.append)
-    panel._launch_opts = mp.ScrcpyOptions(bit_rate="32M")
+    panel._launch_opts = mp.ScrcpyOptions()
     panel._video_reported = False
-    monkeypatch.setattr(mp, "_read_log_tail", lambda *_a, **_k: "INFO: Renderer: opengl")
+    monkeypatch.setattr(mp, "_read_log_tail", lambda *_a, **_k: "INFO: Renderer: direct3d")
     panel._report_video_size()
     assert logged == [] and not panel._video_reported  # not known yet
     monkeypatch.setattr(mp, "_read_log_tail", lambda *_a, **_k: "INFO: Texture: 2560x1600\n")
     panel._report_video_size()
-    assert logged == ["[INFO] screen video: 2560x1600 at 32M bit/s"] and panel._video_reported
-
-
-class _Session:
-    running = True
-
-    def stop(self, *_a, **_k):
-        pass
-
-
-def test_a_maximized_tile_restarts_at_full_quality(panel, monkeypatch):
-    panel._scrcpy = _Session()
-    panel._launch_opts = mp.ScrcpyOptions(bit_rate="5M")
-    panel._launch_spec = {"display_id": 0, "compat": False, "embed": None, "record": None,
-                          "record_format": None, "camera": None}
-    panel.set_video_budget(bit_rate="5M")
-    starts = []
-    monkeypatch.setattr(panel, "start", lambda **spec: starts.append(spec))
-    try:
-        assert panel.use_full_video_quality() is True
-    finally:
-        panel._scrcpy = None
-    assert panel._video_budget == {}
-    assert starts and starts[0]["display_id"] == 0
-
-
-def test_a_tile_already_at_full_quality_is_not_restarted(panel, monkeypatch):
-    panel._scrcpy = _Session()
-    panel._launch_opts = mp.ScrcpyOptions(bit_rate="50M")
-    starts = []
-    monkeypatch.setattr(panel, "start", lambda **spec: starts.append(spec))
-    try:
-        assert panel.use_full_video_quality() is False
-    finally:
-        panel._scrcpy = None
-    assert starts == []
-
-
-def test_a_recording_is_never_restarted_for_quality(panel, monkeypatch):
-    panel._scrcpy = _Session()
-    panel._launch_opts = mp.ScrcpyOptions(bit_rate="5M")
-    panel._recording = True
-    starts = []
-    monkeypatch.setattr(panel, "start", lambda **spec: starts.append(spec))
-    try:
-        assert panel.use_full_video_quality() is False
-    finally:
-        panel._scrcpy = None
-        panel._recording = False
-    assert starts == []
-
-
-def test_the_wall_shares_its_bit_rate_by_pixels(qapp):
-    from turboadb.gui.display_wall import DisplayWall
-
-    wall = DisplayWall(types.SimpleNamespace(serial="s", config=None), {"name": "s"})
-    wall.set_displays([{"id": 0, "size": "2560x1600"}, {"id": 2, "size": "1920x720"},
-                       {"id": 3, "size": "320x240"}])
-    big, cluster, tiny = wall._tiles
-    rates = [int(wall.tile_bit_rate(tile)[:-1]) for tile in (big, cluster, tiny)]
-    assert rates[0] > rates[1] > rates[2]
-    assert wall.tile_bit_rate(tiny) == wall.TILE_MIN_BIT_RATE
-    wall.close_panel()
-    wall.setParent(None)
-    wall.deleteLater()
-    _pump(qapp, 20)
+    assert logged == ["[INFO] screen video: 2560x1600"] and panel._video_reported
 
 
 def test_icons_are_drawn_once_per_size_and_colour(qapp, monkeypatch):
@@ -534,29 +406,6 @@ def test_icons_are_drawn_once_per_size_and_colour(qapp, monkeypatch):
     assert drawn == ["play"]
     image = target.toImage()
     assert any(image.pixelColor(x, y).alpha() > 0 for x in range(24) for y in range(24))
-
-
-def test_the_wall_gives_a_maximized_tile_full_quality_and_takes_it_back(qapp, monkeypatch):
-    from turboadb.gui.display_wall import DisplayWall
-
-    wall = DisplayWall(types.SimpleNamespace(serial="s", config=None), {"name": "s"})
-    wall.set_displays([{"id": 0, "size": "1920x1080"}, {"id": 2, "size": "1280x720"},
-                       {"id": 3, "size": "1280x720"}])
-    tile = wall._tiles[0]
-    full = []
-    monkeypatch.setattr(
-        tile.panel, "use_full_video_quality",
-        lambda: full.append(1) or tile.panel.set_video_budget(),
-    )
-    wall.maximize_tile(tile)
-    assert full == [1]
-    assert tile.panel._video_budget == {}
-    wall.restore_grid()
-    assert tile.panel._video_budget == {"bit_rate": wall.tile_bit_rate(tile)}
-    wall.close_panel()
-    wall.setParent(None)
-    wall.deleteLater()
-    _pump(qapp, 20)
 
 
 # ---- scrcpy installs itself ---------------------------------------------------

@@ -456,11 +456,23 @@ def test_displays_and_scrcpy_options(run):
     assert rc == 0 and "1920x720" in out and "Cluster" in out
 
     dev = FakeDev(mirror=started_session(7))
-    rc, _, _ = run(["scrcpy", "--compat", "--display-id", "2", "--log", "s.log",
-                    "--video-codec", "h264", "--keyboard", "uhid", "--no-stay-awake"], dev)
+    rc, _, err = run(["scrcpy", "--compat", "--display-id", "2", "--log", "s.log",
+                      "--video-codec", "h264", "--keyboard", "uhid", "--no-stay-awake"], dev)
     (opts,), kwargs = dev.called("mirror")[0]
-    assert rc == 0 and kwargs == {"compat": True, "log_path": "s.log"}
+    # --compat (and --no-stay-awake) from older scripts: accepted, they change nothing
+    assert rc == 0 and kwargs == {"log_path": "s.log"} and "--compat" in err
     assert (opts.display_id, opts.video_codec, opts.keyboard_mode, opts.stay_awake) == (2, "h264", "uhid", False)
+
+    # no option: scrcpy as it is started by hand (no --stay-awake, no audio option)
+    dev = FakeDev(mirror=started_session(7))
+    assert run(["scrcpy", "--log", "s.log"], dev)[0] == 0
+    (opts,), _kwargs = dev.called("mirror")[0]
+    assert opts.to_args() == []
+    dev = FakeDev(mirror=started_session(7))
+    assert run(["scrcpy", "--stay-awake", "--automotive-audio", "--log", "s.log"], dev)[0] == 0
+    (opts,), _kwargs = dev.called("mirror")[0]
+    assert opts.to_args() == ["--stay-awake", "--audio-source=playback", "--audio-dup",
+                              "--require-audio"]
 
 
 def test_input_commands_with_display(run):

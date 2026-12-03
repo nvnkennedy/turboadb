@@ -3,6 +3,78 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 6.8.0
+
+### Changed
+
+- **The screen starts scrcpy as it runs when it is started by hand.** An
+  embedded screen could stop updating its picture while touches still reached
+  the device, where a scrcpy started by hand on the same head unit ran
+  smoothly: TurboADB asked for things scrcpy does not do by itself. The
+  screen's scrcpy now gets only the device's serial, the display picked in the
+  display list (none for the default display), the window flags that let
+  Device Control find and place its window (`--window-title`,
+  `--window-borderless`, `--window-x/-y` off screen until it is placed, and
+  `--raw-key-events`, without which digits and punctuation typed into an embedded
+  window never reach the device),
+  and the audio. Gone: `--render-driver=opengl` (and the switches to scrcpy's
+  default renderer and to software rendering when a renderer failed), the 16M
+  bit rate and the head units' 16M cap, the Displays tab's shared bit rate and
+  the restart of a maximized display "at full quality", `--stay-awake` by
+  default (Settings › scrcpy › Keep device awake is now off until ticked), and
+  the IVI **Compatibility mode** (H.264, audio off): the Options checkbox, the
+  Screen ▾ entry "Open screen in compatibility mode" and the retry
+  "retrying with IVI-compatible video". A failed start is tried once more with
+  the very same command, then scrcpy's own error is shown. Options › Software
+  rendering and the UHID keyboard stay, as boxes the user ticks.
+- **Audio is on or off.** On for a head unit (Android Automotive or an
+  infotainment head unit, as TurboADB detects it): exactly
+  `--audio-source=playback --audio-dup --require-audio`, as the head units'
+  own batch files start scrcpy (6.7.0 added `--audio-buffer=50`, which is
+  scrcpy's own default anyway: no longer given). On for any other device: no
+  audio option at all, scrcpy's default. Off: `--no-audio`. Changing it while
+  a screen runs starts that screen again by itself, in place (the same display
+  and window, in a second or two), from the speaker button, Options or
+  Settings › scrcpy › Audio (every open screen); a screen started before the device was
+  known to be a head unit is started again with its car audio. The audio
+  source list (Options and Settings) and Settings › scrcpy's audio codec, bit
+  rate, latency, PC playback buffer and "Keep sound playing" are gone.
+- **Recording is scrcpy's own `--record`.** Record starts the running screen
+  again with `--record <file>.mp4` (video and sound in one MP4, as scrcpy
+  records), and Stop recording closes that scrcpy, so it finishes the MP4, and
+  starts the screen again without it: one scrcpy, one encoder on the device.
+  With no screen running, Record starts the screen recording. The second,
+  windowless scrcpy that recorded beside a live screen is gone, and with it its
+  fallback to the device's `screenrecord`; with the ADB screencap renderer the
+  device still records (`screenrecord`), as no scrcpy runs there.
+- **Settings › scrcpy** keeps the screen renderer, Keep device awake, Turn
+  device screen off and Audio. Max size, Video quality (bit rate) and Video
+  codec are gone; a value an older settings file holds for them, or for the
+  audio options above, is read and ignored.
+- **The log says one line a start:** the scrcpy and the adb that run and the
+  audio options, e.g. `scrcpy 3.3.4 (…\scrcpy.exe) with adb 36.0.0
+  (…\adb.exe), audio: --audio-source=playback --audio-dup --require-audio`.
+  The Remote Desktop and software-rendering tips are no longer logged.
+- **The CLI follows the same rule.** `turboadb scrcpy` adds nothing that is
+  not asked for: `--stay-awake` is now an option (it was on unless
+  `--no-stay-awake`), and `--compat` is still accepted from older scripts but
+  changes nothing (a note says so). `--automotive-audio` is the three options
+  above. `turboadb audio` and `AudioCapture` record with the same three
+  options, plus `--no-video --no-window --no-control` as before; their output,
+  events and exit codes are unchanged. In Python, `ScrcpyOptions()` now adds
+  no option (`stay_awake` defaults to False), `AUTOMOTIVE_AUDIO_ARGS` holds the
+  three options, and `ADBHandler.mirror(compat=…)` is accepted and ignored.
+
+### Fixed
+
+- **Settings › adb & scrcpy (versions, updates)… opens in front of Settings,
+  and can be used while Settings is open.** It opened as a window of the main
+  window, behind the modal Settings dialog, so nothing in it could be clicked
+  until Settings was closed (also with TurboADB embedded in another program's
+  window). Opened from Settings it is now Settings' own window; when Settings
+  closes it stays open, the main window's again. Opened from the main window's
+  menus it is as before: one window, brought to the front.
+
 ## 6.7.0
 
 ### Changed

@@ -1,8 +1,8 @@
 """6.6.0 in the window: the sidebar shows each device's and saved target's
-serial under its name; the screen's "Car playback (automotive)" audio is the
-head units' configuration (also in Compatibility mode), and a device that
-refuses audio still gets its screen; Settings > Tools shows what runs; the
-automatic adb / scrcpy update runs from the window (also embedded)."""
+serial under its name; a head unit's screen forwards its sound as car
+playback, and a device that refuses audio still gets its screen; Settings >
+Tools shows what runs; the automatic adb / scrcpy update runs from the window
+(also embedded)."""
 
 import pytest
 
@@ -141,10 +141,9 @@ def panel(qapp):
     from turboadb.gui import settings as settings_mod
     from turboadb.gui.mirror_panel import MirrorPanel
 
-    settings_mod.update({"scrcpy_audio": True, "scrcpy_audio_source": "automotive"})
+    settings_mod.update({"scrcpy_audio": True})
     panel = MirrorPanel(_Handler(), {"name": "hu"}, automotive=True, dispatcher=_NullDispatcher())
     yield panel
-    settings_mod.update({"scrcpy_audio_source": "output"})
     panel._scrcpy = None
     panel.close_panel()
     panel.close()
@@ -155,70 +154,40 @@ def _audio(opts):
                                                                          "--no-audio")]
 
 
-def test_car_playback_is_the_head_units_configuration_in_compat_mode(panel):
+def test_a_head_units_sound_is_car_playback_exactly(panel):
+    """The head units' own batch files: --audio-source=playback --audio-dup
+    --require-audio, and nothing else of audio (no buffer, codec or rate)."""
     from turboadb import ScrcpyOptions
 
-    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
-    assert _audio(opts) == list(AUTOMOTIVE_AUDIO_ARGS)
+    opts = panel._apply_audio_options(ScrcpyOptions())
+    assert _audio(opts) == list(AUTOMOTIVE_AUDIO_ARGS) == [
+        "--audio-source=playback", "--audio-dup", "--require-audio"]
 
 
-def _pick_source(panel, source):
-    panel._opt["audio_source"] = source
-    if "cmb_audio_source" in panel.__dict__:
-        panel.cmb_audio_source.setCurrentIndex(panel.cmb_audio_source.findData(source))
-
-
-@pytest.mark.parametrize("source", ["output", "playback"])
-def test_the_devices_sound_is_car_playback_on_a_head_unit(panel, source):
-    """The bench: audio on, the default "output" source, Compatibility mode,
-    and no sound at all: that start asked scrcpy for none.  The device's
-    sound on a head unit is captured the one way that works there."""
-    from turboadb import ScrcpyOptions
-
-    _pick_source(panel, source)
-    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
-    assert _audio(opts) == list(AUTOMOTIVE_AUDIO_ARGS)
-    panel._opt["compat"] = False  # an automotive device without compat: the same
-    assert _audio(panel._apply_audio_options(ScrcpyOptions(), compat=False)) == list(
-        AUTOMOTIVE_AUDIO_ARGS)
-    assert panel._audio_line(opts) == (
-        "[INFO] audio: car playback (" + " ".join(AUTOMOTIVE_AUDIO_ARGS) + ")")
-
-
-def test_another_source_is_used_as_chosen_in_compat_mode(panel):
-    from turboadb import ScrcpyOptions
-
-    _pick_source(panel, "mic")
-    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
-    assert "--audio-source=mic" in _audio(opts) and "--no-audio" not in _audio(opts)
-
-
-def test_a_start_says_why_it_has_no_audio(panel):
+def test_audio_off_and_a_view_without_sound_ask_for_none(panel):
     from turboadb import ScrcpyOptions
 
     panel._opt["audio"] = False
-    opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
-    assert _audio(opts) == ["--no-audio"]
-    assert panel._audio_line(opts).startswith("[INFO] audio: off (audio is off")
+    assert _audio(panel._apply_audio_options(ScrcpyOptions())) == ["--no-audio"]
     panel._opt["audio"] = True
-    opts = panel._apply_audio_options(ScrcpyOptions(), allow_audio=False, compat=True)
-    assert panel._audio_line(opts) == "[INFO] audio: off (this view has no audio of its own)"
+    assert _audio(panel._apply_audio_options(ScrcpyOptions(), allow_audio=False)) == [
+        "--no-audio"]
 
 
-def test_a_phone_keeps_its_source(qapp):
-    """Only a head unit (automotive, or in Compatibility mode, which is for
-    head units) has its sound captured as car playback."""
+def test_a_phones_sound_is_scrcpys_own_default(qapp):
+    """Only a head unit has its sound captured as car playback; any other
+    device gets no audio option at all, as scrcpy started by hand."""
     from turboadb import ScrcpyOptions
     from turboadb.gui import settings as settings_mod
     from turboadb.gui.mirror_panel import MirrorPanel
 
-    settings_mod.update({"scrcpy_audio": True, "scrcpy_audio_source": "output"})
+    # an older file's audio choices are no longer read
+    settings_mod.update({"scrcpy_audio": True, "scrcpy_audio_source": "mic",
+                         "scrcpy_audio_codec": "aac", "scrcpy_audio_buffer": 80})
     phone = MirrorPanel(_Handler(), {"name": "phone"}, automotive=False,
                         dispatcher=_NullDispatcher())
     try:
-        opts = phone._apply_audio_options(ScrcpyOptions(), compat=False)
-        assert "--audio-source=output" in _audio(opts)
-        assert "--require-audio" not in _audio(opts)
+        assert _audio(phone._apply_audio_options(ScrcpyOptions())) == []
     finally:
         phone._scrcpy = None
         phone.close_panel()
@@ -230,15 +199,14 @@ def test_a_device_that_refuses_audio_gets_its_screen_without(panel, monkeypatch)
 
     retried = []
     monkeypatch.setattr(panel, "_schedule_retry", lambda delay, fn: retried.append(delay))
-    panel._launch_opts = panel._apply_audio_options(ScrcpyOptions(), compat=True)
+    panel._launch_opts = panel._apply_audio_options(ScrcpyOptions())
     panel._retry_or_show_scrcpy_failure(
         "[server] WARN: Audio disabled: audio playback capture source not supported before "
         "Android 13\nERROR: Demuxer 'audio': stream explicitly disabled by the device")
     assert retried and getattr(panel, "_retry_count", 0) == 0  # not one of the retries
-    assert _audio(panel._apply_audio_options(ScrcpyOptions(), compat=True)) == ["--no-audio"]
-    panel._save_audio_options()  # other audio options: audio is tried again
-    assert _audio(panel._apply_audio_options(ScrcpyOptions(), compat=True)) == list(
-        AUTOMOTIVE_AUDIO_ARGS)
+    assert _audio(panel._apply_audio_options(ScrcpyOptions())) == ["--no-audio"]
+    panel._save_audio_options()  # the audio choice changed: audio is tried again
+    assert _audio(panel._apply_audio_options(ScrcpyOptions())) == list(AUTOMOTIVE_AUDIO_ARGS)
 
 
 # ---- the adb & scrcpy window --------------------------------------------------------

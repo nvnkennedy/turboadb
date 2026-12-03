@@ -233,20 +233,26 @@ dev.open_url("https://maps.google.com"); dev.input_text("hello world")</code></p
       <!-- MIRROR -->
       <article class="feature" id="mirror">
         <h3>Mirroring (scrcpy)</h3>
-        <p class="desc">In a window or embedded, with a compatibility mode for IVI
-        units and remote-tunnel handling. Type on the screen, record while it is
-        live, manage every display, or mirror the device's own camera.</p>
+        <p class="desc">In a window or embedded, also through a remote adb server.
+        scrcpy runs as it does when you start it by hand: its own video, renderer
+        and audio. Type on the screen, record it, manage every display, or mirror
+        the device's own camera.</p>
         <div class="mode"><span class="tag gui">GUI</span>
           <ol class="steps">
             <li>Open the device's <b>Device Control</b> tab (or use <b>Screen ▾</b> at
             the right end of the section tabs).</li>
             <li>Pick a display, then <b>Start screen</b> (inside the tab) or <b>Separate
             window</b>. Click the screen to type on it with your PC keyboard.</li>
-            <li><b>Options</b> holds audio, <b>Compatibility mode (IVI /
-            automotive)</b> for stubborn head units, the keyboard mode, <b>Device
-            camera</b> (Back / Front), <b>Manage displays…</b> and <b>All
-            displays</b>.</li>
-            <li><b>Record…</b> records without restarting the live view;
+            <li><b>Audio</b> is on or off (the speaker button): a head unit's sound
+            comes as car playback (<code>--audio-source=playback --audio-dup
+            --require-audio</code>), any other device's as scrcpy forwards it by
+            default; a change restarts the running screen by itself.
+            <b>Options</b> also holds software rendering (only when ticked), the
+            keyboard mode, <b>Device camera</b> (Back / Front), <b>Manage
+            displays…</b> and <b>All displays</b>.</li>
+            <li><b>Record…</b> starts the screen again with scrcpy's own
+            <code>--record</code> (video and sound in one MP4); <b>Stop recording</b>
+            finishes the file and brings the screen back without it.
             <b>Maximize view</b> and <b>Hide controls</b> give the screen more room
             (<b>Show controls</b> works while maximized too).
             The controls sit beside the screen or below it, whichever shows the
@@ -267,7 +273,8 @@ dev.open_url("https://maps.google.com"); dev.input_text("hello world")</code></p
           size as soon as the device connects — TurboADB asks Android over adb, so
           connecting never starts scrcpy on its own.</p></div>
         <div class="mode"><span class="tag cli">CLI</span>
-          <div class="code"><pre><code>turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M
+          <div class="code"><pre><code>turboadb -s SERIAL scrcpy
+turboadb -s SERIAL scrcpy --automotive-audio
 turboadb -s SERIAL scrcpy --video-source camera --camera-facing front</code></pre></div></div>
         <div class="mode"><span class="tag py">Python</span>
           <div class="code"><pre><code>from turboadb import ScrcpyOptions
@@ -284,8 +291,9 @@ dev.mirror(ScrcpyOptions(video_source="camera", camera_facing="front"))</code></
         <code>screenrecord</code>, so they work over RDP without a video tunnel.</p>
         <div class="mode"><span class="tag gui">GUI</span>
           <p class="step"><b>Screenshot</b> at the right end of the section tabs;
-          <b>Record…</b> in the Device Control screen toolbar. With the screen live, a
-          second, windowless recorder runs beside it and saves a playable MP4.
+          <b>Record…</b> in the Device Control screen toolbar: the screen starts again
+          with scrcpy's own <code>--record</code>, and <b>Stop recording</b> saves a
+          playable MP4 (with the ADB screencap renderer the device records instead).
           Closing TurboADB while a recording runs or is still being saved waits for
           it: a dialog names the file, and <b>Close without saving</b> is the way
           out.</p></div>
@@ -521,7 +529,7 @@ tadb = launch(parent=area_window_handle)   # frame.winfo_id(), panel.GetHandle()
 tadb.open("SERIAL", page="logcat")
 print(tadb.shell("SERIAL", "getprop ro.product.model"))</code></pre></div></div>
         <div class="mode"><span class="tag cli">Any language</span>
-          <div class="code"><pre><code>TurboADB-6.7.0-win64.exe --embed-into &lt;window handle&gt; --api-port 0 --handshake-file &lt;file&gt;
+          <div class="code"><pre><code>TurboADB-6.8.0-win64.exe --embed-into &lt;window handle&gt; --api-port 0 --handshake-file &lt;file&gt;
 GET  /v1/devices     POST /v1/open {"serial": "…", "page": "files"}
 POST /v1/device {"serial": "…", "method": "shell", "args": ["…"]}</code></pre></div></div>
       </article>

@@ -1,10 +1,11 @@
 """Recording one display of a multi-display device.
 
-- A display tile's recorder takes no audio, as its screen never does: with the
+- A display tile's recording takes no audio, as its screen never does: with the
   default "output" source, recording a phone's second display muted the phone
   for the whole recording and put the whole device's sound in the MP4.
-- Recording another display from the display manager records it beside the
-  running screen, so the picker and the screen's shape stay with what is shown.
+- Recording another display from the display manager leaves the picker and the
+  screen's shape alone until a file is chosen (then the one scrcpy shows, and
+  records, that display).
 
 Headless; no device, adb or scrcpy is used.
 """
@@ -47,7 +48,7 @@ def panel(qapp):
     from turboadb.gui import settings as settings_mod
     from turboadb.gui.mirror_panel import MirrorPanel
 
-    settings_mod.update({"scrcpy_audio": True, "scrcpy_audio_source": "output"})
+    settings_mod.update({"scrcpy_audio": True})
     panel = MirrorPanel(_Handler(), {"name": "phone"}, automotive=False, dispatcher=_NullDispatcher())
     yield panel
     panel._scrcpy = None
@@ -55,15 +56,41 @@ def panel(qapp):
     panel.close()
 
 
-def test_a_display_tiles_recorder_takes_no_audio(panel):
-    # Device Control's own screen records the device's sound, as chosen
-    opts = panel._parallel_record_options("screen.mp4", None)
-    assert opts.no_audio is False and opts.audio_source == "output"
+def test_a_display_tiles_recording_takes_no_audio(panel, monkeypatch):
+    import turboadb.gui.mirror_panel as mp
+
+    launched = []
+
+    class Launch:
+        def __init__(self, handler, opts, log_path):
+            launched.append(opts)
+            self.done = self.fail = self
+
+        def connect(self, _slot):
+            pass
+
+        def start(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+        def isFinished(self):
+            return True
+
+    monkeypatch.setattr(mp, "_MirrorLaunchThread", Launch)
+    monkeypatch.setattr(mp, "park_thread", lambda thread: None)
+    # Device Control's own screen records a phone's sound as scrcpy does by default
+    panel.start(record="screen.mp4")
+    assert launched[-1].audio_args() == [] and launched[-1].record == "screen.mp4"
+    panel._launch_pending = False
 
     panel.set_fixed_display({"id": 2, "size": "1920x1080", "name": "HDMI Screen"})
-    opts = panel._parallel_record_options("display2.mp4", 2)
-    assert opts.no_audio is True
+    panel.start(display_id=2, record="display2.mp4")
+    opts = launched[-1]
+    assert opts.audio_args() == ["--no-audio"]
     assert opts.display_id == 2 and opts.record == "display2.mp4"
+    panel._launch_pending = False
 
 
 def test_recording_another_display_keeps_the_running_screens_display(panel):

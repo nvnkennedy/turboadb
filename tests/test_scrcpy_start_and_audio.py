@@ -1,6 +1,6 @@
-"""6.6.0: the automotive playback audio, exactly as confirmed on the head
-units; a scrcpy start is reported only once it has really started (else
-scrcpy's own words); and the audio capture a program that holds TurboADB
+"""6.6.0: the automotive playback audio, exactly as the head units' own batch
+files start scrcpy; a scrcpy start is reported only once it has really started
+(else scrcpy's own words); and the audio capture a program that holds TurboADB
 records with."""
 
 import json
@@ -37,34 +37,35 @@ def scrcpy(tmp_path, monkeypatch):
 
 
 # ---- the configuration -----------------------------------------------------------
-def test_the_automotive_preset_is_exactly_the_four_options():
-    args = ScrcpyOptions(stay_awake=False).use_automotive_audio().to_args()
-    audio = [a for a in args if a.startswith("--audio") or a == "--require-audio"]
-    assert audio == list(AUTOMOTIVE_AUDIO_ARGS) == [
-        "--audio-source=playback", "--audio-dup", "--require-audio", "--audio-buffer=50"]
-    assert "--no-audio" not in args
+def test_the_automotive_preset_is_exactly_the_three_options():
+    """The head units' batch files: no --audio-buffer (scrcpy's own, 50 ms)."""
+    args = ScrcpyOptions().use_automotive_audio().to_args()
+    assert args == list(AUTOMOTIVE_AUDIO_ARGS) == [
+        "--audio-source=playback", "--audio-dup", "--require-audio"]
 
 
 def test_the_preset_sets_back_what_was_chosen_before():
     opts = ScrcpyOptions(no_audio=True, audio_source="mic", audio_codec="aac",
-                         audio_bit_rate="192K", audio_output_buffer=30)
+                         audio_bit_rate="192K", audio_buffer=80, audio_output_buffer=30)
     assert opts.use_automotive_audio().automotive_audio
     assert opts.audio_codec is opts.audio_bit_rate is opts.audio_output_buffer is None
+    assert opts.audio_buffer is None
 
 
 def test_the_cli_writes_the_same_command_both_ways():
     parser = cli.build_parser()
     written = parser.parse_args(["scrcpy", "--audio-source=playback", "--audio-dup",
-                                 "--require-audio", "--audio-buffer=50"])
+                                 "--require-audio"])
     opts = ScrcpyOptions(audio_source=written.audio_source, audio_dup=written.audio_dup,
-                         require_audio=written.require_audio, audio_buffer=written.audio_buffer,
-                         stay_awake=False)
-    preset = ScrcpyOptions(stay_awake=False).use_automotive_audio()
+                         require_audio=written.require_audio, audio_buffer=written.audio_buffer)
+    preset = ScrcpyOptions().use_automotive_audio()
     assert opts.to_args() == preset.to_args()
     assert parser.parse_args(["scrcpy", "--automotive-audio"]).automotive_audio
 
 
-def test_compatibility_mode_keeps_audio_asked_for(monkeypatch):
+def test_the_old_compatibility_mode_changes_nothing(monkeypatch):
+    """compat= is still accepted from older callers; scrcpy's own defaults run
+    (it forced H.264 and turned audio off)."""
     from turboadb import ADBConfig, ADBHandler
     from turboadb import scrcpy as scrcpy_mod
 
@@ -79,8 +80,8 @@ def test_compatibility_mode_keeps_audio_asked_for(monkeypatch):
     dev.mirror(ScrcpyOptions().use_automotive_audio(), compat=True)
     dev.mirror(ScrcpyOptions(), compat=True)
     car, plain = seen
-    assert all(a in car for a in AUTOMOTIVE_AUDIO_ARGS) and "--video-codec" in car
-    assert "--no-audio" in plain  # compatibility mode's own: audio off
+    assert car == list(AUTOMOTIVE_AUDIO_ARGS)
+    assert plain == []  # scrcpy as it is started by hand
 
 
 @pytest.mark.parametrize("output, kind, error", [
@@ -286,7 +287,8 @@ def test_turboadb_scrcpy_reports_scrcpy_s_error_not_started(scrcpy, capsys):
     said = capsys.readouterr()
     assert code == 4 and "started" not in said.out
     assert "scrcpy did not start (exit code 1): Audio disabled" in said.err
-    assert "--audio-source=playback --audio-dup --require-audio --audio-buffer=50" in said.err
+    assert "--audio-source=playback --audio-dup --require-audio" in said.err
+    assert "--audio-buffer" not in said.err
 
 
 def test_turboadb_scrcpy_json_once_started(scrcpy, capsys):

@@ -444,7 +444,7 @@ def test_embedded_sdk_keyboard_launch_sends_every_key_as_a_key_event(app, monkey
     launches = []
 
     class Launch:
-        def __init__(self, handler, opts, compat, log_path):
+        def __init__(self, handler, opts, log_path):
             self.opts = opts
             self.done, self.fail = _Signal(), _Signal()
             launches.append(self)
@@ -484,14 +484,14 @@ def test_embedded_sdk_keyboard_launch_sends_every_key_as_a_key_event(app, monkey
         # when control (and so the keyboard) is disabled
         panel.act_kb_uhid.setChecked(False)
         panel.act_kb_sdk.setChecked(True)
-        real_tune = panel._tune
+        real_audio = panel._apply_audio_options
 
         def view_only(opts, **kw):
-            opts = real_tune(opts, **kw)
+            opts = real_audio(opts, **kw)
             opts.no_control = True
             return opts
 
-        panel._tune = view_only
+        panel._apply_audio_options = view_only
         args = launched_args(embed=True)
         assert "--no-control" in args and "--raw-key-events" not in args
     finally:

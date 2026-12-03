@@ -298,7 +298,7 @@ def test_each_embedded_start_gets_its_own_scrcpy_window_title(qapp, monkeypatch)
     from turboadb.gui.mirror_panel import MirrorPanel
 
     class _FakeLaunch:
-        def __init__(self, _handler, opts, _compat, _log_path):
+        def __init__(self, _handler, opts, _log_path):
             self.opts = opts
             self.done, self.fail = _Signal(), _Signal()
 

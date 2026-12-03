@@ -32,7 +32,7 @@ options, straight from the installed version.
 ## Getting started
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl
 turboadb doctor                                   # are adb and scrcpy available?
 turboadb tools status                             # which adb / scrcpy run, and are they the newest?
 turboadb devices                                  # what's attached
@@ -907,10 +907,14 @@ it prints scrcpy's own error line and output and exits `1` (`4` when it is the
 audio, `124` when scrcpy did not reach the device in time). The scrcpy and adb
 that run are named first, with their releases, then the command line.
 
+With no option scrcpy runs exactly as it does when it is started by hand: its
+own video, renderer and audio defaults; only `--serial` is added. Each option
+below is passed on only when it is given.
+
 | Option | Meaning |
 |---|---|
 | `--display-id N` | Mirror this display. |
-| `--compat` | Compatibility profile for head units: scrcpy's own defaults, with H.264 named and no audio unless an audio source is asked for (`--automotive-audio`, `--audio-source`). |
+| `--compat` | Still accepted from older scripts; it changes nothing (it named H.264 and turned audio off). |
 | `--max-size PX` | Limit the longer side, for example `1280`. |
 | `--bit-rate RATE` | Video bitrate, for example `8M`. |
 | `--max-fps N` | Frame-rate cap. |
@@ -927,12 +931,12 @@ that run are named first, with their releases, then the command line.
 | `--audio-output-buffer MS` | Playback buffer on the PC. |
 | `--audio-dup` | Keep playing sound on the device too (with `--audio-source playback`). |
 | `--require-audio` | Fail when the device gives no audio, instead of mirroring without it. |
-| `--automotive-audio` | The head units' playback audio, exactly `--audio-source=playback --audio-dup --require-audio --audio-buffer=50` (codec, bit rate and buffers stay scrcpy's own); also with `--compat`. |
+| `--automotive-audio` | The head units' playback audio, exactly `--audio-source=playback --audio-dup --require-audio` (codec, bit rate and buffers stay scrcpy's own). |
 | `--record FILE` | Also record to a file. |
 | `--record-format FORMAT` | `mp4` or `mkv`. |
 | `--no-playback` | Don't show the video (for example to only `--record`). |
 | `--turn-screen-off` | Turn the device screen off while mirroring. |
-| `--no-stay-awake` | Let the device sleep while mirroring. |
+| `--stay-awake` | Keep the device awake while mirroring (scrcpy's own default lets it sleep). `--no-stay-awake`, the old way to ask for that default, is still accepted. |
 | `--show-touches` | Show touches on the device. |
 | `--no-control` | View only: no keyboard or mouse control. |
 | `--fullscreen` | Start full screen. |
@@ -949,11 +953,11 @@ that run are named first, with their releases, then the command line.
 | `--json` | One line `{"ok": true, "event": "started", "result": {"pid": N}, "pid", "device", "scrcpy": {"path", "version"}, "adb": {…}, "command": […]}`, or `{"ok": false, "event": "failed", "state", "kind", "error", "exit_code", "output", …}`; with `--wait` then `{"event": "ended", "exit_code", "error", "kind"}`. |
 
 ```bash
-turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M
-turboadb -s SERIAL scrcpy --compat --display-id 2 --log scrcpy.log
-turboadb -s SERIAL scrcpy --bit-rate 16M --audio-source playback --audio-dup
+turboadb -s SERIAL scrcpy
+turboadb -s SERIAL scrcpy --display-id 2 --log scrcpy.log
 turboadb -s SERIAL scrcpy --automotive-audio
-turboadb -s SERIAL scrcpy --audio-source=playback --audio-dup --require-audio --audio-buffer=50
+turboadb -s SERIAL scrcpy --audio-source=playback --audio-dup --require-audio
+turboadb -s SERIAL scrcpy --max-size 1280 --bit-rate 8M
 turboadb -s SERIAL scrcpy --no-playback --record drive.mkv --record-format mkv
 turboadb -s SERIAL scrcpy --video-source camera --camera-facing front
 turboadb --adb-host lab-pc-01 -s DEVICE scrcpy --render-driver software --wait
@@ -962,7 +966,7 @@ turboadb --adb-host lab-pc-01 -s DEVICE scrcpy --render-driver software --wait
 ### `turboadb audio`
 Record the device's playback audio with scrcpy, with no window and no video:
 the head units' configuration `--audio-source=playback --audio-dup
---require-audio --audio-buffer=50` (the car keeps playing), plus scrcpy's
+--require-audio` (the car keeps playing), plus scrcpy's
 --no-video, --no-window and --no-control, its --no-audio-playback (unless
 `--play`), and the file.
 It runs until `--duration`, Ctrl+C, a line `stop` on stdin, or the end of stdin

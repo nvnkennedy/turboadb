@@ -4815,10 +4815,6 @@ class DeviceTab(QWidget):
         mmenu.addAction("Open screen in a separate window", lambda: self.mirror(embed=False))
         mmenu.addAction("Show screen in this tab", lambda: self.mirror(embed=True))
         mmenu.addAction("Choose a device display…", self.mirror_choose_display)
-        mmenu.addAction(
-            "Open screen in compatibility mode (IVI / automotive)",
-            lambda: self.mirror(compat=True, embed=False),
-        )
         self.btn_mirror.setMenu(mmenu)
 
         # Less frequent device actions share one overflow menu so the header
@@ -6644,15 +6640,15 @@ class DeviceTab(QWidget):
                     mirror.yield_keyboard()
         return super().eventFilter(watched, event)
 
-    def mirror(self, display_id="__use_combo__", compat=None, embed=None):
+    def mirror(self, display_id="__use_combo__", embed=None):
         """Start the screen.  Unspecified options follow Device Control: the
-        selected display, the IVI compatibility default and the embed choice."""
+        selected display and the embed choice."""
         if not self.handler:
             return
         if hasattr(self, "combo_view"):
             self.show_subtab("controls")
         if hasattr(self, "mirror_tab") and self.mirror_tab:
-            self.mirror_tab.start(display_id=display_id, compat=compat, embed=embed)
+            self.mirror_tab.start(display_id=display_id, embed=embed)
 
     def mirror_choose_display(self):
         if not self.handler:

@@ -6639,31 +6639,24 @@ class ADBHandler:
         forwarded to :class:`ScrcpyOptions` (e.g. ``max_size=1024, bit_rate="8M",
         display_id=2, record="drive.mp4"``). Returns a ScrcpySession handle.
 
-        *compat=True* applies an Android-Automotive/IVI **compatibility profile**:
-        scrcpy's own defaults, which is what runs smoothly on head units, with
-        the widely-supported H.264 codec named and audio off.  Nothing else is
-        forced.  scrcpy already falls back to a forward tunnel where
-        ``adb reverse`` is blocked, and retries by itself at a smaller size when
-        an encoder cannot take the display's full one.  Audio asked for on
-        purpose stays on: an ``audio_source`` (the automotive playback audio,
-        :meth:`ScrcpyOptions.use_automotive_audio`, is one).  Audio is a stream
-        of its own, so it changes nothing of the video profile.
+        With no options scrcpy runs exactly as it does when it is started by
+        hand: its own video, renderer and audio defaults; only the device's
+        serial (and a remote adb server's tunnel) is added.  *compat* is
+        accepted for older callers and changes nothing: the old compatibility
+        profile (H.264, no audio) is gone, scrcpy's defaults run on head units
+        as they are.
         """
+
         def _do():
             from .scrcpy import launch_scrcpy
 
             if options is not None:
-                # a copy: compat mode must never mutate the caller's options,
-                # and keyword overrides apply on top of the given options
+                # a copy: the caller's options are never changed, and keyword
+                # overrides apply on top of the given options
                 opts = dataclasses.replace(options, **kwargs)
                 opts.extra_args = list(opts.extra_args or [])
             else:
                 opts = ScrcpyOptions(**kwargs)
-            if compat:
-                opts.video_codec = opts.video_codec or "h264"
-                if not opts.audio_source:
-                    opts.no_audio = True
-                opts.stay_awake = False  # a head unit stays on by itself
             adb = self.adb_path  # pin scrcpy to OUR adb (avoids server clashes)
             # Do not synchronously probe or restart adb here.  TurboADB already
             # maintains its adb server while discovering the device; an
@@ -6673,11 +6666,6 @@ class ADBHandler:
             # same adb executable and reports any genuine connection error.
             from .scrcpy import TUNNEL_PORT_FIREWALL_RANGE
 
-            self._emit(
-                logging.INFO,
-                f"Launching scrcpy for {self._serial or '(only device)'}"
-                f"{' (compat mode)' if compat else ''} with adb={adb}…",
-            )
             session = launch_scrcpy(
                 self._serial,
                 opts,
@@ -6687,13 +6675,15 @@ class ADBHandler:
                 log_path=log_path,
                 adb_path=adb,
             )
-            # which executables really run, at every start (the GUI's log too)
+            # One line a start (the GUI's log too): which executables really
+            # run, and the audio scrcpy is asked for.
             if getattr(session, "scrcpy_path", None):
+                audio = " ".join(opts.audio_args()) or "scrcpy's default"
                 self._emit(
                     logging.INFO,
                     f"scrcpy {session.scrcpy_version or '(release unknown)'} "
                     f"({session.scrcpy_path}) with adb {session.adb_version or '(release unknown)'} "
-                    f"({session.adb_path or adb})",
+                    f"({session.adb_path or adb}), audio: {audio}",
                 )
             # launch_scrcpy decided, from one lookup, whether the "remote" adb
             # server is really THIS machine (the device is local, just addressed
@@ -6722,7 +6712,7 @@ class ADBHandler:
                       timeout: float = 30.0, **kwargs):
         """This device's playback audio, recorded by scrcpy with no window and
         no video, in the automotive configuration (``--audio-source=playback
-        --audio-dup --require-audio --audio-buffer=50``): a
+        --audio-dup --require-audio``): a
         :class:`turboadb.audio.AudioCapture` with this handler's device, adb
         and scrcpy, started unless *start* is False (then call its
         ``start()``).  Keyword args go to AudioCapture (``format``, ``play``,

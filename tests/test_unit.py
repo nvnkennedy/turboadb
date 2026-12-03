@@ -482,19 +482,6 @@ def test_keyevents_sends_a_burst_in_one_input_call(fake_adb):
     assert isinstance(bad, OperationResult) and not bad.success
 
 
-def test_active_view_record_size_limits_encoder_load():
-    pytest.importorskip("PyQt5")
-    from turboadb.gui.mirror_panel import _record_size_for_active_view
-
-    displays = [
-        {"id": 0, "size": "1080x2400"},
-        {"id": 1, "size": "1280x720"},
-    ]
-    assert _record_size_for_active_view(displays, 0) == "576x1280"
-    assert _record_size_for_active_view(displays, 1) is None
-    assert _record_size_for_active_view([], 0) is None
-
-
 # --------------------------------------------------------------------------- #
 # scrcpy option translation
 # --------------------------------------------------------------------------- #
@@ -745,10 +732,15 @@ def test_cli_pair_validation_without_colon(capsys):
     assert "invalid host:port for pair" in (captured.err + captured.out)
 
 
-def test_scrcpy_bit_rate_default():
+def test_no_scrcpy_video_or_audio_tuning_is_a_setting():
+    """The screen runs scrcpy's own video and audio: Settings holds no bit
+    rate (it was 16M), size, codec or audio source any more."""
     from turboadb.gui import settings
 
-    assert settings.DEFAULTS["scrcpy_bit_rate"] == "16M"
+    for key in ("scrcpy_bit_rate", "scrcpy_max_size", "scrcpy_video_codec",
+                "scrcpy_audio_source", "scrcpy_audio_buffer"):
+        assert key not in settings.DEFAULTS
+    assert settings.DEFAULTS["scrcpy_stay_awake"] is False
 
 
 def test_file_browser_dual_pane(qapp):

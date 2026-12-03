@@ -966,6 +966,77 @@ def test_the_window_opens_from_the_tools_menus(qapp, window, tools_window_checks
     win.close()
 
 
+def _click(widget):
+    """A mouse click on *widget* as the window system delivers it, to its
+    window: one that a modal dialog blocks is dropped, as on screen (a click
+    sent to the widget itself would skip that check)."""
+    from PyQt5.QtTest import QTest
+
+    top = widget.window()
+    place = widget.mapTo(top, widget.rect().center())
+    QTest.mouseClick(top.windowHandle(), Qt.LeftButton, Qt.NoModifier, place)
+
+
+def test_the_window_opened_from_settings_is_usable_while_settings_is_open(
+        qapp, window, tools_window_checks):
+    """Settings › adb & scrcpy opened the window behind the modal Settings
+    dialog, parented to the main window: nothing in it could be clicked until
+    Settings was closed.  Opened from Settings it is Settings' own window now,
+    and once Settings closes it goes back to the main window, still open."""
+    from turboadb.gui.settings_dialog import SettingsDialog
+
+    window.show()
+    qapp.processEvents()
+    dialog = SettingsDialog(window)
+    dialog.setModal(True)  # as exec_() runs it, without waiting here
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert qapp.activeModalWidget() is dialog
+        dialog.btn_tools_window.click()  # (on the Tools page)
+        qapp.processEvents()
+        win = window._tools_window
+        assert win.isVisible() and win.parentWidget() is dialog and win.isWindow()
+        assert tools_window_checks == [(False, False)]  # it read what runs
+        _click(win.btn_check)  # usable while Settings is open
+        qapp.processEvents()
+        assert tools_window_checks[-1] == (True, False)
+        # Settings closes: the window stays open, the main window's again
+        dialog.reject()
+        qapp.processEvents()
+        assert win.parentWidget() is window and win.isVisible() and win.isWindow()
+        assert window.open_tools_window() is win  # still the one window
+    finally:
+        dialog.deleteLater()
+        window._tools_window.close()
+        _free_deleted(qapp)
+
+
+def test_a_window_of_the_main_window_is_blocked_by_a_modal_settings(qapp, window,
+                                                                     tools_window_checks):
+    """What the test above depends on: a click on a window of the main window
+    does not get through while Settings runs modally (so the old way, the main
+    window's window, could not be used)."""
+    from turboadb.gui.settings_dialog import SettingsDialog
+
+    window.show()
+    win = window.open_tools_window()  # opened from the main window's menus
+    assert win.parentWidget() is window
+    dialog = SettingsDialog(window)
+    dialog.setModal(True)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        _click(win.btn_check)
+        qapp.processEvents()
+        assert tools_window_checks == [(False, False)]  # the click never arrived
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+        win.close()
+        _free_deleted(qapp)
+
+
 def test_check_for_updates_tells_a_copy_pip_cannot_update_about_a_newer_release(
         qapp, window, monkeypatch, blocked_copy, tools_window_checks):
     """The standalone exe and a source checkout went straight on to adb and

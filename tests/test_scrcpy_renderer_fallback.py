@@ -1,11 +1,12 @@
-"""OpenGL is given up only when scrcpy says its renderer failed.
+"""The renderer is scrcpy's own, and nothing changes it by itself.
 
-The screen asks scrcpy for OpenGL (trilinear filtering keeps small text sharp)
-and falls back to scrcpy's default renderer on a PC where OpenGL cannot be
-used. The check read the whole session log, whose first lines are TurboADB's
-own header with the command line (``--render-driver=opengl``), so ANY failed
-start (an unplugged device, a slow encoder, the startup watchdog) turned
-OpenGL off for the rest of the tab's life. Headless; scrcpy is never run.
+The screen used to ask scrcpy for OpenGL, switch to scrcpy's default renderer
+when OpenGL failed, and to software rendering when that failed too: an
+embedded OpenGL picture could stop updating while touches still worked, which
+a scrcpy started by hand never did.  Now no renderer is asked for, a failed
+start is tried once more with the very same command, and software rendering
+is used only when Options → Software rendering is ticked. Headless; scrcpy is
+never run.
 """
 
 import time
@@ -16,8 +17,7 @@ pytest.importorskip("PyQt5")
 
 _HEADER = (
     "TurboADB launched scrcpy as:\n"
-    "  scrcpy.exe --serial=ivi --video-bit-rate=16M --render-driver=opengl "
-    "--window-title=turboadb-embed-1\n"
+    "  scrcpy.exe --serial ivi --window-title turboadb-embed-1\n"
     + "-" * 60
     + "\n"
 )
@@ -40,7 +40,7 @@ class _Launch:
 
     made = []
 
-    def __init__(self, handler, opts, compat, log_path):
+    def __init__(self, handler, opts, log_path):
         self.opts = opts
         self.done, self.fail = _Signal(), _Signal()
         _Launch.made.append(self)
@@ -111,7 +111,7 @@ def panel(qapp, monkeypatch):
     monkeypatch.setattr(mp, "park_thread", lambda thread: None)
     panel = mp.MirrorPanel(_Handler(), {"name": "car"}, dispatcher=_NullDispatcher())
     panel._opt["soft"] = False  # a PC with a GPU (not a Remote Desktop session)
-    panel._displays = [{"id": 0, "size": "1080x2400"}]  # a phone: the screen OpenGL is for
+    panel._displays = [{"id": 0, "size": "1080x2400"}]
     retries = []
     monkeypatch.setattr(panel, "_schedule_retry", lambda _ms, callback: retries.append(callback))
     monkeypatch.setattr(panel, "_scrcpy_window_up", lambda: False)
@@ -124,70 +124,58 @@ def panel(qapp, monkeypatch):
     panel.close()
 
 
+def _command(opts):
+    """The scrcpy options, but the window title (new at every start, so that
+    a restart never finds the old window)."""
+    args = opts.to_args()
+    at = args.index("--window-title")
+    return args[:at] + args[at + 2:]
+
+
 def _run_retry(panel):
     panel.retries.pop(0)()
     return _Launch.made[-1].opts
 
 
-def test_only_scrcpys_own_renderer_errors_count():
-    from turboadb.gui.mirror_panel import _renderer_failed
-
-    healthy_then_lost = (
-        _HEADER
-        + "INFO: Renderer: opengl\nINFO: OpenGL version: 4.6.0 NVIDIA 551.23\n"
-        + "INFO: Trilinear filtering enabled\nERROR: Could not open video stream\n"
-    )
-    assert not _renderer_failed(healthy_then_lost)
-    assert not _renderer_failed(_HEADER)  # a start the watchdog ended
-    assert not _renderer_failed("scrcpy startup timed out")
-    assert _renderer_failed(
-        _HEADER + "ERROR: Could not create renderer: Couldn't find matching render driver\n"
-    )
-    assert _renderer_failed(_HEADER + "ERROR: Failed to initialize OpenGL context\n")
-    # without the header (a log that could not be written) the output still counts
-    assert _renderer_failed("ERROR: Could not create renderer: WGL: no pixel format\n")
-
-
-def test_a_start_the_watchdog_ended_keeps_opengl(panel):
+def test_no_renderer_is_asked_for(panel):
     panel.start()
-    assert _Launch.made[0].opts.render_driver == "opengl"
-    _Launch.made[0].done.emit(_Session(_HEADER + "INFO: Device: [Acme] Car (Android 14)\n"))
-    panel._start_t = time.time() - panel._STARTUP_TIMEOUT - 5
-    panel._check_alive()  # no window in time: killed, and retried
-    assert panel.retries and panel._avoid_opengl is False
-    assert _run_retry(panel).render_driver == "opengl"
+    opts = _Launch.made[0].opts
+    assert opts.render_driver is None
+    assert not any(a.startswith("--render-driver") for a in opts.to_args())
 
 
-def test_a_failed_start_with_opengl_in_its_output_keeps_opengl(panel):
-    panel.start()
-    _Launch.made[0].fail.emit(
-        _HEADER + "INFO: Renderer: opengl\nINFO: OpenGL version: 4.6.0\n"
-        "ERROR: Device disconnected\n"
-    )
-    assert panel._avoid_opengl is False
-    assert _run_retry(panel).render_driver == "opengl"
-
-
-def test_a_renderer_that_cannot_be_created_falls_back_to_scrcpys_default(panel):
+def test_a_renderer_that_cannot_be_created_is_tried_once_more_unchanged(panel):
     logs = []
     panel.log.connect(logs.append)
     panel.start()
+    first = _command(_Launch.made[0].opts)
     _Launch.made[0].fail.emit(
         _HEADER + "ERROR: Could not create renderer: Couldn't find matching render driver\n"
     )
-    assert panel._avoid_opengl is True
-    assert "default renderer" in panel.status.text()
-    assert any("could not use OpenGL" in line for line in logs)
-    assert _run_retry(panel).render_driver is None  # scrcpy's default
-    # the PC has no working OpenGL: a later start does not fail on it again
-    panel._launch_pending = False
-    panel.start()
-    assert _Launch.made[-1].opts.render_driver is None
+    assert panel._opt["soft"] is False  # never switched to software by itself
+    assert not any("software rendering instead" in line for line in logs)
+    assert _command(_run_retry(panel)) == first  # the very same command
+    _Launch.made[-1].fail.emit(
+        _HEADER + "ERROR: Could not create renderer: Couldn't find matching render driver\n"
+    )
+    assert panel.retries == []  # no third start: scrcpy's error is shown
+    assert any("could not start after 2 attempts" in line for line in logs)
 
 
-def test_a_renderer_error_without_opengl_changes_nothing(panel):
-    panel._opt["soft"] = True  # Remote Desktop: software rendering was asked for
+def test_a_start_the_watchdog_ended_is_retried_with_the_same_command(panel):
     panel.start()
-    assert _Launch.made[0].opts.render_driver == "software"
-    _Launch.made[0].fail.emit(_HEADER + "ERROR: Could not create renderer: out of memory\n")
-    assert panel._avoid_opengl is False
+    first = _command(_Launch.made[0].opts)
+    _Launch.made[0].done.emit(_Session(_HEADER + "INFO: Device: [Acme] Car (Android 14)\n"))
+    panel._start_t = time.time() - panel._STARTUP_TIMEOUT - 5
+    panel._check_alive()  # no window in time: killed, and retried
+    assert panel.retries
+    assert _command(_run_retry(panel)) == first
+
+
+def test_software_rendering_only_when_ticked(panel):
+    panel._opt["soft"] = True  # Options → Software rendering, ticked
+    panel.start()
+    opts = _Launch.made[0].opts
+    assert "--render-driver=software" in opts.to_args()
+    # and nothing else comes with it: no bit rate, frame rate or size cap
+    assert (opts.bit_rate, opts.max_fps, opts.max_size) == (None, None, None)

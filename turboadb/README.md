@@ -45,13 +45,13 @@ can run on background threads, so it never blocks or crashes the caller.
 ## Install
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl
 ```
 
 That gives you the Python API, the `turboadb` CLI and `turboadb-gui`. On Windows
 the wheel bundles the GUI executable, so `turboadb-gui` works without PyQt5. To
 run the GUI from the Python package instead, install the optional GUI dependency:
-`pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.7.0/turboadb-6.7.0-py3-none-any.whl"`. TurboADB is published on GitHub Releases, not on PyPI; the standalone executable is on the same release.
+`pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl"`. TurboADB is published on GitHub Releases, not on PyPI; the standalone executable is on the same release.
 
 TurboADB needs Google's **platform-tools (`adb`)** and, for mirroring,
 **`scrcpy`**. It auto-detects them on your `PATH`, in the Android SDK, or in
@@ -157,7 +157,7 @@ A tabbed, multi-device workspace:
     writable…** (root, disable-verity and remount with the reboots they need),
     `mount -o remount,rw /`,
     `disable-verity` (auto sync + reboot prompt).
-  - **Screen** — scrcpy with a named display picker and compatibility mode, shown
+  - **Screen** — scrcpy as it runs when started by hand, with a named display picker, shown
     inside Device Control (Windows) or in a separate window from the **Screen ▾**
     menu.
 - **Tools ▾ → Check for updates…** updates TurboADB from GitHub Releases when a newer
@@ -456,17 +456,17 @@ with ADBHandler(ADBConfig(host="192.168.1.50")) as hu:
         print("display", d["id"], d["size"])
     hu.mirror(display_id=2)                  # mirror a specific IVI display
 
-    # "scrcpy won't work" on this unit? use the automotive compatibility profile
-    # (forces H.264 and a safe frame rate for IVI encoders):
-    hu.mirror(compat=True)
+    # the head unit's sound as car playback, as its own batch files start scrcpy
+    # (--audio-source=playback --audio-dup --require-audio):
+    hu.mirror(ScrcpyOptions().use_automotive_audio())
 ```
 
 `device_info()` includes an `automotive` flag and a `kind` from `device_kind()`:
 `automotive` (the Android Automotive feature or build characteristic),
 `headunit` (ordinary Android with no telephony and a landscape display), `tv`,
 `watch`, `tablet` or `phone`, with the evidence in `kind_reason`. Both car kinds
-set `automotive`, so you can branch IVI-specific flows; the GUI uses it for the
-IVI-compatible screen profile and shows the type in the terminal banner.
+set `automotive`, so you can branch IVI-specific flows; the GUI forwards such a
+screen's sound as car playback and shows the type in the terminal banner.
 
 **In the GUI**, automotive devices (and any device with several displays) get an
 **IVI Displays** tab that shows every discovered display side by side.
@@ -476,17 +476,17 @@ or a newly found display never starts one — so start the ones you need, or
 **Start all** to start them one after another; **Maximize** shows one display (Esc restores), and **Start all**, **Stop all** and
 **Rescan** sit at the top (**Device Control → Options → All displays** opens it).
 The Device Control display picker lists every display with its name and size as
-soon as the device connects. If a
-mirror fails, the error suggests trying compatibility mode or a different
-display. Video quality, codec and full audio forwarding controls are configurable
-in **Settings → scrcpy** (audio source, codec, bitrate and latency included).
+soon as the device connects. The screen starts scrcpy as it runs when it is
+started by hand: its own video, renderer and audio defaults (audio is on or off;
+a head unit's is car playback). If a mirror fails, the log window shows scrcpy's
+own error and the exact command.
 
 **Why scrcpy sometimes fails on IVI — and what TurboADB does about it**
 
 | Symptom on a head unit                    | TurboADB's fix                                   |
 |-------------------------------------------|--------------------------------------------------|
 | Black screen / wrong screen mirrored      | `list_displays()` + `display_id=` to pick the right one |
-| "Could not open video stream" / encoder error | `compat=True` → forces `--video-codec h264`, caps the frame rate |
+| "Could not open video stream" / encoder error | scrcpy's own error is shown; scrcpy retries at a smaller size by itself; `video_codec="h264"` when you want to try it |
 | Audio capture is unavailable on Android <11 | TurboADB continues with video; disable Audio or use an Android 11+ device |
 | Bandwidth/lag over Wi-Fi                   | `max_size=`, `bit_rate=`, `max_fps=`             |
 
@@ -565,7 +565,7 @@ turboadb screenshot  [-s S] PATH [--display N]
 turboadb record      [-s S] PATH [--time-limit 30 --size 1280x720 --bit-rate 8M --display N --continuous]
 turboadb forward     [-s S] LOCAL REMOTE [--no-wait] | --list | --remove SPEC | --remove-all
 turboadb reverse     [-s S] REMOTE LOCAL [--no-wait] | --list | --remove SPEC | --remove-all
-turboadb scrcpy      [-s S] [--display-id N --compat --max-size 1280 --bit-rate 8M --record F --log F --wait …]
+turboadb scrcpy      [-s S] [--display-id N --automotive-audio --max-size 1280 --bit-rate 8M --record F --log F --wait …]
 turboadb connect     HOST:PORT
 turboadb restart-server               # kill+start adb server (device-not-visible fixes)
 turboadb disconnect  [HOST:PORT]
@@ -642,7 +642,7 @@ turboadb
 │   ├── screenshot(path?) / screen_record(path, …)
 │   ├── forward(local, remote) / reverse(remote, local) -> ForwardHandle
 │   ├── list_forwards() / remove_all_forwards()
-│   ├── list_displays()  ·  mirror(options?|**opts, compat=) -> ScrcpySession
+│   ├── list_displays()  ·  mirror(options?|**opts) -> ScrcpySession
 │   └── adb(*args)  ·  adb_path  ·  serial
 ├── ADBConfig / ScrcpyOptions
 ├── Device / list_devices() / first_online()
@@ -695,14 +695,12 @@ locally; it supports `--rebuild-exe` to rebuild the executable first, and
   - Or enable **USB redirection** in your RDP client (mstsc → Local Resources →
     More → your device).
 - **scrcpy over RDP** runs as scrcpy does by itself, at the display's full size. If
-  it cannot use the session's graphics, TurboADB switches to software rendering. If
-  the picture stays black, tick **Options → Software rendering**, or open it in a
-  separate window.
+  it cannot use the session's graphics (scrcpy says it could not create its
+  renderer), tick **Options → Software rendering**, or open it in a separate window.
 
-**"scrcpy won't work" on a head unit** → turn on **Device Control → Options →
-Compatibility mode (IVI / automotive)** (or **Screen ▾ → Open screen in
-compatibility mode**), or pick the right display from the display picker in
-Device Control (see the automotive table above).
+**"scrcpy won't work" on a head unit** → pick the right display from the display
+picker in Device Control (see the automotive table above); the log window shows
+scrcpy's own error and the exact command, the same scrcpy you can start by hand.
 
 **adb not found / outdated** → `turboadb doctor` shows what's resolved;
 `turboadb upgrade-tools` updates to the latest only if newer; set

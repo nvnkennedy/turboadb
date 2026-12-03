@@ -329,7 +329,7 @@ device_tab.py     per-device tab; connects in the background; hosts the sub-pane
   apps_panel.py     package list / install / uninstall / start / stop
   controls_panel.py the responsive grid of device controls
   phone_panel.py    dialer / calls / SMS
-  mirror_panel.py   scrcpy launch (window / embedded / compat) + recording
+  mirror_panel.py   scrcpy launch (window / embedded, scrcpy's own defaults) + recording
   tools_window.py   the adb & scrcpy window: copies in use, releases, updates (toolsdl)
     screencap_view.py the ADB screencap renderer, for builds where scrcpy does not run
     display_wall.py   every display side by side (IVI Displays); display_controls.py is a tile's key row
@@ -909,18 +909,29 @@ that is or will be on screen, and a change of renderer leaves a start that
 waits alone (it picks its renderer when it begins) and brings no screen back
 after Stop.
 
-A recording runs in one of three modes: `integrated` (the one scrcpy that
-shows the screen records it; Record pressed while a screen is starting or
-closing), `parallel` (a second, windowless scrcpy beside a live screen, so
-the view never restarts) and `device` (`screenrecord` on the device, pulled
-afterwards: where no scrcpy screen runs, and the fallback of a parallel
-recorder that writes nothing). While scrcpy itself records or is about to,
-`start()` refuses every other start: the start that carries the recording may
-still be waiting, and another would take its place. `_begin_record` notes the
-size and time of a file already at the chosen path (`_rec_overwrites`), and
-`_recording_written()` takes a file for the recording only once it holds data
-and is not that old file unchanged; it confirms a parallel recorder and
-decides what is reported as saved.
+The screen's scrcpy gets scrcpy's own defaults: `start()` adds only the
+display picked (`--display-id`, never for display 0), a camera, a recording,
+what the user ticked (Settings: stay awake, screen off; Options: software
+rendering, UHID keyboard), the window flags embedding needs and the audio
+(`_apply_audio_options`: a head unit's `AUTOMOTIVE_AUDIO_ARGS`, nothing for any
+other device, `--no-audio` when off or for a view with no sound of its own). A
+change of the audio, or a device found to be a head unit after its screen
+started, starts a running screen again in place (`_restart_for_audio`). A
+failed start is tried once more with the same command (`_RETRIES`); a device
+that refuses audio gets its screen without it.
+
+A recording runs in one of two modes: `integrated` (scrcpy's own `--record`:
+`_start_integrated_record` starts the screen again, the same way, recording,
+and Stop recording closes it with WM_CLOSE so that the MP4 is finished and
+starts it again without `--record`: one scrcpy, one encoder on the device) and
+`device` (`screenrecord` on the device, pulled afterwards: with the ADB
+screencap renderer, where no scrcpy runs). While scrcpy itself records or is
+about to, `start()` refuses every other start: the start that carries the
+recording may still be waiting, and another would take its place.
+`_begin_record` notes the size and time of a file already at the chosen path
+(`_rec_overwrites`), and `_recording_written()` takes a file for the recording
+only once it holds data and is not that old file unchanged; it decides what is
+reported as saved.
 
 `still_closing()` is true while a panel is still needed after
 `close_panel()`: a session starting or closing, the scrcpy of an integrated

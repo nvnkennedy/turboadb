@@ -62,7 +62,7 @@ class _SlowHandler:
         self.release = threading.Event()
         self.sessions = []
 
-    def mirror(self, opts, compat=False, log_path=None, safe=None):
+    def mirror(self, opts, log_path=None, safe=None):
         self.release.wait(10)
         session = _Session()
         self.sessions.append(session)
@@ -79,7 +79,7 @@ def test_a_cancelled_launch_worker_stops_its_session_and_reports_the_end(qapp):
         def mirror(self, *_args, **_kwargs):
             return session
 
-    worker = _MirrorLaunchThread(Handler(), ScrcpyOptions(), False, "test.log")
+    worker = _MirrorLaunchThread(Handler(), ScrcpyOptions(), "test.log")
     done, failed = [], []
     worker.done.connect(done.append)
     worker.fail.connect(failed.append)
@@ -92,7 +92,7 @@ def test_a_cancelled_launch_worker_stops_its_session_and_reports_the_end(qapp):
         def mirror(self, *_args, **_kwargs):
             raise OSError("adb went away")
 
-    worker = _MirrorLaunchThread(Broken(), ScrcpyOptions(), False, "test.log")
+    worker = _MirrorLaunchThread(Broken(), ScrcpyOptions(), "test.log")
     failed = []
     worker.fail.connect(failed.append)
     worker.cancel()
@@ -253,7 +253,9 @@ def test_a_display_removed_while_its_recording_is_pulled_is_kept_until_it_is_sav
     wall.log.connect(logs.append)
     try:
         tile = wall._tiles[1]
-        tile.panel._begin_record()  # no screen runs: the device records
+        # the ADB screencap renderer and no screen: the device records
+        monkeypatch.setattr(tile.panel, "screen_backend", lambda: "screencap")
+        tile.panel._begin_record()
         assert tile.panel._rec_mode == "device"
         wall.set_displays([{"id": 0, "size": "1920x720"}])
         assert not _destroyed(qapp, tile) and wall._retiring == [tile]

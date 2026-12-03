@@ -1,10 +1,11 @@
-"""The embedded device screen: typing on the video, recording beside a live
-screen, and the shape of the idle "Screen is off" frame.  Headless (Qt
+"""The embedded device screen: typing on the video, recording with scrcpy's
+own --record, and the shape of the idle "Screen is off" frame.  Headless (Qt
 offscreen platform); no device, adb or network is used."""
 
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import os
 import sys
 import time
@@ -63,7 +64,6 @@ def _panel(**kwargs):
 
 def _close(panel):
     panel._scrcpy = None
-    panel._rec_session = None
     panel._recording = False
     panel._child_hwnd = None
     panel.close_panel()
@@ -231,15 +231,13 @@ def test_reparent_lets_clicks_on_scrcpy_notify_the_container(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# recording beside a live screen
+# recording: the screen restarted with scrcpy's own --record
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 def rec(app, monkeypatch, tmp_path):
     import turboadb.gui.mirror_panel as mp_mod
 
-    ns = types.SimpleNamespace(
-        launches=[], stops=[], discards=[], viewer_stops=[], record_closes=[]
-    )
+    ns = types.SimpleNamespace(launches=[], stops=[], viewer_stops=[], record_closes=[])
     ns.path = str(tmp_path / "clip.mp4")
 
     class _Thread:
@@ -256,8 +254,8 @@ def rec(app, monkeypatch, tmp_path):
             return True
 
     class Launch(_Thread):
-        def __init__(self, handler, opts, compat, log_path):
-            self.handler, self.opts, self.compat, self.log_path = handler, opts, compat, log_path
+        def __init__(self, handler, opts, log_path):
+            self.handler, self.opts, self.log_path = handler, opts, log_path
             self.done, self.fail = _Signal(), _Signal()
             self.started = self.cancelled = False
             ns.launches.append(self)
@@ -268,13 +266,6 @@ def rec(app, monkeypatch, tmp_path):
             self.done = _Signal()
             self.started = False
             ns.stops.append(self)
-
-    class Discard(_Thread):
-        def __init__(self, session, path=None):
-            self.session, self.path = session, path
-            self.done = _Signal()
-            self.started = False
-            ns.discards.append(self)
 
     class ViewerStop(Stop):
         def __init__(self, session, window_title=None, window_handle=None):
@@ -291,9 +282,7 @@ def rec(app, monkeypatch, tmp_path):
             ns.record_closes.append(self)
 
     monkeypatch.setattr(mp_mod, "_MirrorLaunchThread", Launch)
-    monkeypatch.setattr(mp_mod, "_RecorderStopThread", Stop)
     monkeypatch.setattr(mp_mod, "_RecWaitThread", RecordClose)
-    monkeypatch.setattr(mp_mod, "_RecorderDiscardThread", Discard)
     monkeypatch.setattr(mp_mod, "_MirrorStopThread", ViewerStop)
     monkeypatch.setattr(
         mp_mod.QFileDialog, "getSaveFileName", lambda *_a, **_k: (ns.path, "MP4 video (*.mp4)")
@@ -303,164 +292,109 @@ def rec(app, monkeypatch, tmp_path):
     return ns
 
 
-def _live_panel():
-    from turboadb.config import ScrcpyOptions
+def _spin(app):
+    for _ in range(3):  # a queued start runs from the event loop
+        app.processEvents()
 
+
+def _live_panel(rec, app, **start):
+    """A panel whose scrcpy screen runs; the session is returned too."""
     panel = _panel()
+    panel.start(**start)
     live = _Session()
-    panel._scrcpy = live
-    panel._embed_on = True
-    panel._launch_spec = {
-        "display_id": None,
-        "compat": False,
-        "embed": True,
-        "record": None,
-        "record_format": None,
-        "camera": None,
-    }
-    panel._launch_opts = ScrcpyOptions(max_size=1600, bit_rate="12M", video_codec="h265", max_fps=45)
-    calls = []
-    panel.start = lambda *args, **kwargs: calls.append(("start", args, kwargs))
-    panel.stop = lambda: calls.append(("stop",))
-    return panel, live, calls
+    rec.launches[-1].done.emit(live)
+    assert panel._scrcpy is live
+    return panel, live
 
 
-def test_record_beside_a_live_screen_never_stops_or_restarts_it(rec):
-    panel, live, calls = _live_panel()
+def _without_title(args):
+    """A scrcpy command line without its window title, which is new at every
+    start (so a restart never finds the old window)."""
+    at = args.index("--window-title")
+    return args[:at] + args[at + 2:]
+
+
+def test_record_restarts_the_running_screen_with_scrcpys_own_record(rec, app):
+    """One scrcpy, one encoder on the device: a second, windowless recorder
+    beside the live screen took a second encoder, which a head unit may not
+    have.  Record starts the same screen again, with --record."""
+    panel, live = _live_panel(rec, app)
+    shown = rec.launches[0].opts
     try:
         panel._begin_record()
-        assert panel._rec_mode == "parallel"
-        assert panel._recording and panel._rec_parallel_starting
-        assert not panel.btn_record.isEnabled()
+        assert panel._rec_mode == "integrated"
+        assert panel._recording and panel._rec_integrated_starting
         assert panel.btn_record.text() == "Starting recording…"
-
-        (launch,) = rec.launches
-        opts = launch.opts
-        assert opts.record == rec.path and opts.record_format == "mp4"
-        assert opts.no_playback and opts.no_control
-        assert "--no-window" in opts.extra_args  # scrcpy 4 otherwise shows a window
-        assert opts.window_title.startswith("turboadb-record-")
-        assert opts.window_title != panel._win_title
-        assert (opts.max_size, opts.bit_rate, opts.video_codec, opts.max_fps) == (
-            1600, "12M", "h265", 45,
-        )
-        assert launch.log_path and launch.log_path != panel._log_path
-        assert launch.compat == panel._compat
-
-        recorder = _Session()
-        launch.done.emit(recorder)
-        assert panel._rec_session is recorder
+        (closing,) = rec.viewer_stops  # the live screen is closed first
+        assert closing.session is live
+        closing.done.emit(True)
+        _spin(app)
+        assert len(rec.launches) == 2  # only ever one scrcpy at a time
+        opts = rec.launches[1].opts
+        assert opts.record == rec.path
+        args = opts.to_args()
+        assert args[args.index("--record") + 1] == rec.path
+        # the same screen otherwise: display, window, audio, nothing added
+        same_with_record = dataclasses.replace(shown, record=rec.path).to_args()
+        assert _without_title(args) == _without_title(same_with_record)
+        assert not {"--no-window", "--no-playback", "--no-control"} & set(args)
+        rec.launches[1].done.emit(_Session())
+        assert not panel._rec_integrated_starting
         assert panel.btn_record.isEnabled() and panel.btn_record.text() == "Stop recording"
-        assert calls == [] and live.stop_calls == []
-        assert panel._scrcpy is live and panel._queued_start is None
-        # changing displays does not have to wait for a parallel recording
-        assert not panel._integrated_recording_blocks()
+        assert panel.status.text() == f"● Recording → {rec.path}"
     finally:
         _close(panel)
 
 
-def test_stopping_a_parallel_recording_finalises_only_the_recorder(rec):
-    panel, live, calls = _live_panel()
+def test_stop_recording_finishes_the_mp4_and_restarts_the_screen_without_record(rec, app):
+    panel, _live = _live_panel(rec, app)
     finished = []
     panel._record_finished = finished.append
     try:
         panel._begin_record()
+        rec.viewer_stops[0].done.emit(True)
+        _spin(app)
         recorder = _Session()
-        rec.launches[0].done.emit(recorder)
+        rec.launches[1].done.emit(recorder)
         panel._toggle_record()  # the toolbar's "Stop recording"
-        (stop,) = rec.stops
-        assert stop.session is recorder and stop.started
-        assert panel._record_finalizing
-        assert panel.btn_record.text() == "Saving recording…"
-        assert panel._rec_session is None
-        assert calls == [] and live.stop_calls == [] and panel._scrcpy is live
-        stop.done.emit(True)
+        (closing,) = rec.record_closes  # closed so that scrcpy writes the MP4 index
+        assert closing.session is recorder and closing.started
+        assert panel._record_finalizing and panel.btn_record.text() == "Saving recording…"
+        closing.done.emit(True)
+        _spin(app)
         assert finished == [[rec.path]]
+        assert len(rec.launches) == 3  # the screen again, without --record
+        assert rec.launches[2].opts.record is None
+        assert "--record" not in rec.launches[2].opts.to_args()
     finally:
         _close(panel)
 
 
-def test_recorder_stop_thread_waits_generously_for_the_mp4_index(app):
-    from turboadb.gui.mirror_panel import _RecorderStopThread
-
-    session = _Session()
-    worker = _RecorderStopThread(session)
-    results = []
-    worker.done.connect(results.append)
-    worker.run()
-    assert session.stop_calls == [{"timeout": _RecorderStopThread.CLOSE_TIMEOUT}]
-    assert _RecorderStopThread.CLOSE_TIMEOUT >= 15
-    assert results == [True]
-
-
-def test_parallel_recorder_that_exits_early_falls_back_to_device_recording(rec):
-    panel, live, calls = _live_panel()
-    device, logs = [], []
-    panel._record_device = lambda path, display_id=None: device.append((path, display_id))
-    panel.log.connect(logs.append)
-    try:
-        panel._begin_record(display_id=2)
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        recorder.running = False  # scrcpy quit a moment after starting
-        panel._poll_parallel_record()
-        assert device == [(rec.path, 2)]
-        (discard,) = rec.discards
-        assert discard.session is recorder and discard.path == rec.path and discard.started
-        assert any("[WARNING]" in line and "device-side" in line for line in logs)
-        assert panel._rec_session is None and panel._recording
-        assert calls == [] and live.stop_calls == []
-    finally:
-        _close(panel)
-
-
-def test_parallel_recorder_without_data_or_launch_falls_back(rec):
-    panel, _live, calls = _live_panel()
+def test_record_with_no_screen_starts_it_recording(rec, app):
+    """scrcpy records what it shows: with nothing on screen, Record starts the
+    screen with --record (it used to record on the device, with no sound)."""
+    panel = _panel()
     device = []
     panel._record_device = lambda path, display_id=None: device.append(path)
     try:
         panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        panel._poll_parallel_record()  # still starting: keep waiting
-        assert device == [] and rec.discards == []
-        panel._rec_started_t = time.time() - 60  # no MP4 data for a minute
-        panel._poll_parallel_record()
-        assert device == [rec.path]
-        assert [d.session for d in rec.discards] == [recorder]
+        assert device == []
+        (launch,) = rec.launches
+        assert launch.opts.record == rec.path and panel._rec_mode == "integrated"
+        assert panel._rec_restore_spec.get("record") is None
     finally:
         _close(panel)
 
-    panel, _live, calls = _live_panel()
+
+def test_record_with_the_screencap_renderer_records_on_the_device(rec, app):
+    """No scrcpy runs with the ADB screencap renderer: the device records."""
+    panel = _panel()
     device = []
     panel._record_device = lambda path, display_id=None: device.append(path)
+    panel._backend_override = "screencap"
     try:
         panel._begin_record()
-        rec.launches[-1].fail.emit("scrcpy not found")
-        assert device == [rec.path]
-        assert calls == []
-    finally:
-        _close(panel)
-
-
-def test_confirmed_parallel_recorder_is_kept_and_saved_when_it_ends(rec):
-    panel, _live, calls = _live_panel()
-    device, finished = [], []
-    panel._record_device = lambda path, display_id=None: device.append(path)
-    panel._record_finished = finished.append
-    try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        with open(rec.path, "wb") as fh:
-            fh.write(b"\x00\x00\x00\x20ftypisom")
-        panel._poll_parallel_record()
-        assert panel._rec_confirmed and device == [] and rec.discards == []
-        # much later the device disconnects; scrcpy closed the file itself
-        panel._rec_started_t = time.time() - 120
-        recorder.running = False
-        panel._poll_parallel_record()
-        assert device == [] and finished == [[rec.path]]
+        assert device == [rec.path] and rec.launches == []
     finally:
         _close(panel)
 
@@ -476,76 +410,19 @@ def _recording_from_yesterday(path):
     os.utime(path, (past, past))
 
 
-def test_a_file_being_overwritten_does_not_confirm_the_recording(rec):
-    """Recording over an existing file: its old size was read as the first
-    video data, so the recording counted as started before scrcpy had written
-    anything, and a recorder that never did was never replaced."""
-    _recording_from_yesterday(rec.path)
-    panel, _live, calls = _live_panel()
-    device, logs = [], []
-    panel._record_device = lambda path, display_id=None: device.append(path)
-    panel.log.connect(logs.append)
-    try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        panel._poll_parallel_record()
-        assert not panel._rec_confirmed  # scrcpy has not opened the file yet
-        assert not any("recording started" in line for line in logs)
-        panel._rec_started_t = time.time() - 60  # and still has not a minute later
-        panel._poll_parallel_record()
-        assert device == [rec.path]  # the device records instead
-        assert [d.session for d in rec.discards] == [recorder]
-        assert calls == []
-    finally:
-        _close(panel)
+def _recording(rec, app):
+    """A panel whose scrcpy records its screen; the recording session too."""
+    panel, _live = _live_panel(rec, app)
+    panel._begin_record()
+    rec.viewer_stops[0].done.emit(True)
+    _spin(app)
+    recorder = _Session()
+    rec.launches[1].done.emit(recorder)
+    return panel, recorder
 
 
-def test_a_recorder_that_wrote_nothing_is_not_saved_as_the_file_it_would_replace(rec):
-    _recording_from_yesterday(rec.path)
-    panel, _live, _calls = _live_panel()
-    device, finished = [], []
-    panel._record_device = lambda path, display_id=None: device.append(path)
-    panel._record_finished = finished.append
-    try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        panel._poll_parallel_record()
-        panel._rec_started_t = time.time() - 30  # well past the start-up grace
-        recorder.running = False  # it ended without ever opening the file
-        panel._poll_parallel_record()
-        assert finished == []  # yesterday's recording is not today's
-        assert device == [rec.path]
-    finally:
-        _close(panel)
-
-
-def test_an_overwritten_file_confirms_the_recording_once_scrcpy_writes_it(rec):
-    _recording_from_yesterday(rec.path)
-    panel, _live, _calls = _live_panel()
-    device, logs = [], []
-    panel._record_device = lambda path, display_id=None: device.append(path)
-    panel.log.connect(logs.append)
-    try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
-        with open(rec.path, "wb"):
-            pass  # scrcpy opened it: empty until the first video data
-        panel._poll_parallel_record()
-        assert not panel._rec_confirmed
-        with open(rec.path, "wb") as fh:
-            fh.write(b"\x00\x00\x00\x20ftypisom")
-        panel._poll_parallel_record()
-        assert panel._rec_confirmed and device == []
-        assert any("recording started" in line for line in logs)
-    finally:
-        _close(panel)
-
-
-def test_stopping_before_the_recorder_wrote_never_reports_the_old_file_as_saved(
-    rec, monkeypatch
+def test_stopping_before_scrcpy_wrote_never_reports_the_old_file_as_saved(
+    rec, app, monkeypatch
 ):
     import turboadb.gui.mirror_panel as mp_mod
 
@@ -555,17 +432,13 @@ def test_stopping_before_the_recorder_wrote_never_reports_the_old_file_as_saved(
     monkeypatch.setattr(
         mp_mod.QMessageBox, "warning", lambda *args, **_k: warned.append(args[2])
     )
-    panel, _live, _calls = _live_panel()
+    panel, _recorder = _recording(rec, app)
     panel.log.connect(logs.append)
     try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
         panel._toggle_record()  # Stop recording, before scrcpy had opened the file
-        rec.stops[0].done.emit(True)
-        assert saved == [] and not any(line.startswith("[OK]") for line in logs)
+        rec.record_closes[0].done.emit(True)
+        assert saved == [] and not any(line.startswith("[OK] recording") for line in logs)
         assert any(line.startswith("[ERROR]") and "no data" in line for line in logs)
-        assert not any("MP4 index" in line for line in logs)  # (that is the old file's)
         assert len(warned) == 1 and "has not been changed" in warned[0]
         with open(rec.path, "rb") as fh:
             assert fh.read() == _OLD_RECORDING
@@ -574,38 +447,31 @@ def test_stopping_before_the_recorder_wrote_never_reports_the_old_file_as_saved(
         _close(panel)
 
 
-def test_a_recording_saved_over_an_old_file_is_reported_as_saved(rec, monkeypatch):
+def test_a_recording_saved_over_an_old_file_is_reported_as_saved(rec, app, monkeypatch):
     import turboadb.gui.mirror_panel as mp_mod
 
     _recording_from_yesterday(rec.path)
     saved, logs = [], []
     monkeypatch.setattr(mp_mod, "saved_dialog", lambda *args, **_k: saved.append(args[1]))
-    panel, _live, _calls = _live_panel()
+    panel, _recorder = _recording(rec, app)
     panel.log.connect(logs.append)
     try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
         with open(rec.path, "wb") as fh:
             fh.write(b"\x00\x00\x00\x20ftypisom")
         panel._toggle_record()
-        rec.stops[0].done.emit(True)
+        rec.record_closes[0].done.emit(True)
         assert saved == [rec.path]
         assert any(line == f"[OK] recording saved → {rec.path}" for line in logs)
     finally:
         _close(panel)
 
 
-def test_closing_the_tab_mid_parallel_recording_finalises_the_file(rec):
-    panel, live, _calls = _live_panel()
-    del panel.stop  # the real viewer stop runs on close
+def test_closing_the_tab_mid_recording_finalises_the_file(rec, app):
+    panel, recorder = _recording(rec, app)
     try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
         panel.close_panel()
-        assert [s.session for s in rec.stops] == [recorder]
-        assert rec.stops[0].started
+        assert [c.session for c in rec.record_closes] == [recorder]
+        assert rec.record_closes[0].started
         assert panel._record_finalizing
     finally:
         panel._recording = False
@@ -904,7 +770,9 @@ def test_the_view_that_returns_after_a_recording_is_the_pickers_display(rec, app
         _close(panel)
 
 
-def test_recording_another_display_while_a_retry_waits_keeps_the_pickers_display(rec, app):
+def test_recording_another_display_while_a_retry_waits_takes_the_retrys_place(rec, app):
+    """The one scrcpy shows what it records: the retry of display 0 gives way
+    to display 2, recorded, and the picker follows."""
     panel = _panel()
     device = []
     panel._record_device = lambda path, display_id=None: device.append(display_id)
@@ -912,9 +780,11 @@ def test_recording_another_display_while_a_retry_waits_keeps_the_pickers_display
         panel._got_displays(_TWO_DISPLAYS)
         panel.start()
         rec.launches[0].fail.emit("adb: device offline")  # display 0 is retried
+        assert panel._retry_pending
         panel._select_and_record(2)
-        assert device == [2]  # recorded on the device, beside the screen to come
-        assert panel.cmb_display.currentData() is None
+        assert device == [] and not panel._retry_pending
+        assert rec.launches[-1].opts.display_id == 2 and rec.launches[-1].opts.record == rec.path
+        assert panel.cmb_display.currentData() == 2
     finally:
         _close(panel)
 
@@ -1231,19 +1101,17 @@ def test_a_saved_screencap_recording_clears_its_status_line(app, screencap_panel
     assert panel.status.text() == "Screen capture ended. Retry"
 
 
-def test_a_saved_scrcpy_recording_clears_its_status_line(rec):
-    panel, _live, _calls = _live_panel()
+def test_a_saved_scrcpy_recording_clears_its_status_line(rec, app):
+    panel, _recorder = _recording(rec, app)
     try:
-        panel._begin_record()
-        recorder = _Session()
-        rec.launches[0].done.emit(recorder)
         assert panel.status.text().startswith("● Recording")
         panel.status.show()  # e.g. shown while the screen was still starting
         panel._toggle_record()
         assert panel.status.text() == "Recording stopped. Saving the MP4 to your PC…"
         with open(rec.path, "wb") as fh:
             fh.write(b"\x00\x00\x00\x20ftypisom")
-        rec.stops[0].done.emit(True)
+        panel._rec_restore_after_finish = False  # (no screen to bring back here)
+        rec.record_closes[0].done.emit(True)
         assert panel.status.isHidden() and panel.status.text() == ""
         assert not panel._record_finalizing
     finally:

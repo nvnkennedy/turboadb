@@ -207,9 +207,10 @@ class ADBConfig:
 
 @dataclass
 class ScrcpyOptions:
-    """Options for a scrcpy mirroring/control session. All optional; sensible
-    defaults mirror at the device's native size with scrcpy's audio forwarding
-    enabled when the device supports it."""
+    """Options for a scrcpy mirroring/control session. All optional; the
+    defaults add no option at all (``to_args()`` is empty), so scrcpy runs
+    exactly as it does when it is started by hand: its own video, renderer
+    and audio defaults."""
 
     max_size: Optional[int] = None  # --max-size (longest edge in px)
     bit_rate: Optional[str] = None  # --video-bit-rate e.g. "8M"
@@ -226,7 +227,7 @@ class ScrcpyOptions:
     camera_size: Optional[str] = None  # --camera-size WxH
     record: Optional[str] = None  # --record FILE (mp4/mkv)
     record_format: Optional[str] = None  # --record-format mp4|mkv
-    stay_awake: bool = True  # --stay-awake
+    stay_awake: bool = False  # --stay-awake (scrcpy's own default: off)
     turn_screen_off: bool = False  # --turn-screen-off
     show_touches: bool = False  # --show-touches
     fullscreen: bool = False  # --fullscreen
@@ -292,8 +293,8 @@ class ScrcpyOptions:
         if self.record_format:
             args += ["--record-format", str(self.record_format)]
         # scrcpy refuses to start when these are combined with --no-control
-        # ("Cannot request to stay awake if control is disabled"), and
-        # stay_awake defaults to True — so a view-only session must drop them.
+        # ("Cannot request to stay awake if control is disabled"), so a
+        # view-only session drops them.
         if self.stay_awake and not self.no_control:
             args += ["--stay-awake"]
         if self.turn_screen_off and not self.no_control:
@@ -317,7 +318,7 @@ class ScrcpyOptions:
         if self.no_audio:
             args += ["--no-audio"]
         else:
-            # The automotive four first, in the order they are written
+            # The automotive three first, in the order they are written
             # (AUTOMOTIVE_AUDIO_ARGS), each in scrcpy's own "--name=value" form.
             if self.audio_source:
                 args += [f"--audio-source={self.audio_source}"]
@@ -352,22 +353,28 @@ class ScrcpyOptions:
         args += list(self.extra_args or [])
         return args
 
+    def audio_args(self) -> list:
+        """The audio part of :meth:`to_args` (``[]``: scrcpy's own default
+        audio), as the log says what a start asks for."""
+        return [a for a in self.to_args()
+                if a.startswith(("--audio", "--require-audio", "--no-audio"))]
+
     def use_automotive_audio(self) -> "ScrcpyOptions":
         """Make this session's audio the automotive playback audio, the
-        configuration confirmed on head units:
+        configuration head units run with when scrcpy is started by hand:
 
-            --audio-source=playback --audio-dup --require-audio --audio-buffer=50
+            --audio-source=playback --audio-dup --require-audio
 
         Every other audio setting goes back to scrcpy's own default (codec,
-        bit rate, PC playback buffer), so nothing else changes what was
-        confirmed to work.  The CLI (``--automotive-audio``, ``turboadb
-        audio``), the GUI ("Car playback (automotive)") and
+        bit rate, buffers), so nothing else changes what runs on the head
+        units.  The CLI (``--automotive-audio``, ``turboadb audio``), the GUI
+        (a head unit's screen with audio on) and
         ``ADBHandler.capture_audio`` all come through here.  Returns self."""
         self.no_audio = False
         self.audio_source = "playback"
         self.audio_dup = True
         self.require_audio = True
-        self.audio_buffer = AUTOMOTIVE_AUDIO_BUFFER_MS
+        self.audio_buffer = None
         self.audio_codec = None
         self.audio_bit_rate = None
         self.audio_output_buffer = None
@@ -377,15 +384,14 @@ class ScrcpyOptions:
     def automotive_audio(self) -> bool:
         """Whether this session's audio is the automotive playback audio."""
         return (not self.no_audio and self.audio_source == "playback" and self.audio_dup
-                and self.require_audio and self.audio_buffer == AUTOMOTIVE_AUDIO_BUFFER_MS)
+                and self.require_audio)
 
 
 # The automotive playback audio (see ScrcpyOptions.use_automotive_audio): what
-# scrcpy is given, exactly as confirmed on the head units.
-AUTOMOTIVE_AUDIO_BUFFER_MS = 50
+# scrcpy is given on a head unit, exactly as the head units' own batch files
+# start it.  (scrcpy's audio buffer stays its own default, 50 ms.)
 AUTOMOTIVE_AUDIO_ARGS = (
     "--audio-source=playback",
     "--audio-dup",
     "--require-audio",
-    f"--audio-buffer={AUTOMOTIVE_AUDIO_BUFFER_MS}",
 )

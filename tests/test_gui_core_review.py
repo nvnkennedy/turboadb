@@ -389,14 +389,14 @@ def _close_tab(tab):
 
 
 def test_device_tab_mirror_keeps_device_control_defaults(app):
-    """The ribbon/menu Mirror follows the selected display and IVI compat."""
+    """The ribbon/menu Mirror follows the selected display and the embed choice."""
     tab = _device_tab()
     try:
         calls = []
         tab.handler = object()
         tab.mirror_tab = types.SimpleNamespace(start=lambda **kwargs: calls.append(kwargs))
         tab.mirror()
-        assert calls == [{"display_id": "__use_combo__", "compat": None, "embed": None}]
+        assert calls == [{"display_id": "__use_combo__", "embed": None}]
     finally:
         _close_tab(tab)
 

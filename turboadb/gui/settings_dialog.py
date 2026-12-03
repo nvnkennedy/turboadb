@@ -351,14 +351,23 @@ class SettingsDialog(QDialog):
         return w
 
     def _open_tools_window(self) -> None:
+        """The adb & scrcpy window, as this dialog's own child: this dialog
+        runs modally, and a window of anything else (the main window's own
+        one) would wait behind it until it closes.  The main window keeps its
+        one window: it lends it here (and takes it back once this closes)."""
         opener = getattr(self.parent(), "open_tools_window", None)
         if callable(opener):
-            opener()
+            opener(owner=self)
             return
         from .tools_window import ToolsWindow
 
-        self._tools_window = ToolsWindow(self)
-        self._tools_window.show()
+        win = self.__dict__.get("_tools_window")
+        if win is None:
+            win = ToolsWindow(self)
+            self._tools_window = win
+        win.show()
+        win.raise_()
+        win.activateWindow()
 
     def _page_scrcpy(self):
         w = QWidget()
@@ -379,94 +388,23 @@ class SettingsDialog(QDialog):
                 "adb screencap and supports touch, but cannot record."
             ),
         )
-        self.max_size = QSpinBox()
-        self.max_size.setRange(0, 8192)
-        self.max_size.setValue(int(self.cfg.get("scrcpy_max_size", 0)))
-        self.max_size.setSpecialValueText("native")
-        self.bit_rate = QComboBox()
-        for label, value in (
-            ("8M — low bandwidth / Remote Desktop", "8M"),
-            ("16M — balanced, more on screens above 1080p (recommended)", "16M"),
-            ("32M — high quality USB", "32M"),
-            ("50M — maximum quality USB", "50M"),
-        ):
-            self.bit_rate.addItem(label, value)
-        self._set_combo_value(self.bit_rate, self.cfg.get("scrcpy_bit_rate", "16M"))
-        self.codec = QComboBox()
-        self.codec.addItems(["auto", "h264", "h265", "av1"])
-        self.codec.setCurrentText(self.cfg.get("scrcpy_video_codec") or "auto")
+        # scrcpy runs as it does when it is started by hand: its own video,
+        # renderer and audio defaults.  Only these are asked of it.
         self.stay = QCheckBox("Keep device awake while mirroring")
-        self.stay.setChecked(self.cfg.get("scrcpy_stay_awake", True))
+        self.stay.setChecked(bool(self.cfg.get("scrcpy_stay_awake", False)))
         self.tso = QCheckBox("Turn device screen off while mirroring")
-        self.tso.setChecked(self.cfg.get("scrcpy_turn_screen_off", False))
+        self.tso.setChecked(bool(self.cfg.get("scrcpy_turn_screen_off", False)))
         self.audio_enabled = QCheckBox("Forward device audio to this PC")
-        self.audio_enabled.setChecked(self.cfg.get("scrcpy_audio", True))
-        self.audio_source = QComboBox()
-        self.audio_source.addItem("Whole device output (device audio mutes)", "output")
-        self.audio_source.addItem("App playback (device keeps playing)", "playback")
-        self.audio_source.addItem(settings_mod.AUTOMOTIVE_AUDIO_LABEL,
-                                  settings_mod.AUTOMOTIVE_AUDIO_SOURCE)
-        self.audio_source.setItemData(self.audio_source.count() - 1,
-                                      settings_mod.AUTOMOTIVE_AUDIO_TIP, Qt.ToolTipRole)
-        self.audio_source.addItem("Microphone", "mic")
-        self.audio_source.addItem("Voice-call downlink", "voice-call-downlink")
-        self.audio_source.addItem("Voice performance / karaoke", "voice-performance")
-        self._set_combo_value(self.audio_source, self.cfg.get("scrcpy_audio_source", "output"))
-        self.audio_codec = QComboBox()
-        self.audio_codec.addItems(["opus", "aac", "flac", "raw"])
-        self.audio_codec.setCurrentText(self.cfg.get("scrcpy_audio_codec", "opus"))
-        self.audio_bit_rate = QComboBox()
-        for value in ("64K", "128K", "192K", "256K", "320K"):
-            self.audio_bit_rate.addItem(value, value)
-        self._set_combo_value(self.audio_bit_rate, self.cfg.get("scrcpy_audio_bit_rate", "128K"))
-        self.audio_buffer = QSpinBox()
-        self.audio_buffer.setRange(20, 500)
-        self.audio_buffer.setSuffix(" ms")
-        self.audio_buffer.setValue(int(self.cfg.get("scrcpy_audio_buffer", 50)))
-        self.audio_output_buffer = QSpinBox()
-        self.audio_output_buffer.setRange(5, 200)
-        self.audio_output_buffer.setSuffix(" ms")
-        self.audio_output_buffer.setValue(int(self.cfg.get("scrcpy_audio_output_buffer", 10)))
-        self.audio_dup = QCheckBox("Keep sound playing on the device")
-        self.audio_dup.setChecked(self.cfg.get("scrcpy_audio_dup", False))
-        f.addRow("Max size (px)", self.max_size)
-        f.addRow("Video quality", self.bit_rate)
-        f.addRow("Video codec", self.codec)
+        self.audio_enabled.setChecked(bool(self.cfg.get("scrcpy_audio", True)))
         f.addRow("", self.stay)
         f.addRow("", self.tso)
-        f.addRow("", _hint("16M is the normal USB default; 8M is only for constrained links or Remote Desktop."))
+        f.addRow("", _hint("Video, renderer and audio are scrcpy's own defaults, as when "
+                           "scrcpy is started by hand. Each box above adds its option only when ticked."))
         f.addRow("Audio", self.audio_enabled)
-        f.addRow("Audio source", self.audio_source)
-        f.addRow("Audio codec", self.audio_codec)
-        f.addRow("Audio bit rate", self.audio_bit_rate)
-        f.addRow("Audio latency", self.audio_buffer)
-        f.addRow("PC playback buffer", self.audio_output_buffer)
-        f.addRow("", self.audio_dup)
-        f.addRow("", _hint("Audio needs Android 11+ and a compatible capture policy. Playback mode is required to keep sound on the device. "
-                           "Car playback (automotive) is the head units' configuration: playback, kept on the car, 50 ms; "
-                           "it stays on in Compatibility mode and leaves codec, bit rate and buffers to scrcpy."))
+        f.addRow("", _hint("A head unit's sound is forwarded as car playback "
+                           "(--audio-source=playback --audio-dup --require-audio); any other "
+                           "device's as scrcpy forwards it by default. Needs Android 11+."))
         return w
-
-    @staticmethod
-    def _set_combo_value(combo: QComboBox, value) -> None:
-        """Select the entry whose data is *value*.
-
-        A value the list doesn't offer (an older setting, or one written into
-        settings.json by hand) is added as its own entry, so it is still shown
-        and saved unchanged now that these dropdowns are pickers only."""
-        text = str(value or "")
-        if not text:
-            return
-        index = combo.findData(text)
-        if index < 0:
-            combo.addItem(text, text)
-            index = combo.findData(text)
-        combo.setCurrentIndex(index)
-
-    @staticmethod
-    def _combo_value(combo: QComboBox) -> str:
-        value = combo.currentData()
-        return str(value if value is not None else combo.currentText()).strip()
 
     def _page_logcat(self):
         w = QWidget()
@@ -603,20 +541,9 @@ class SettingsDialog(QDialog):
                 "scrcpy_path_pinned": self.scrcpy_path_pinned.isChecked(),
                 "ffmpeg_path": self.ffmpeg_path.text().strip(),
                 "screen_backend": self.screen_backend.currentData(),
-                "scrcpy_max_size": self.max_size.value(),
-                "scrcpy_bit_rate": self._combo_value(self.bit_rate),
-                "scrcpy_video_codec": (
-                    "" if self.codec.currentText() == "auto" else self.codec.currentText()
-                ),
                 "scrcpy_stay_awake": self.stay.isChecked(),
                 "scrcpy_turn_screen_off": self.tso.isChecked(),
                 "scrcpy_audio": self.audio_enabled.isChecked(),
-                "scrcpy_audio_source": self._combo_value(self.audio_source),
-                "scrcpy_audio_codec": self.audio_codec.currentText(),
-                "scrcpy_audio_bit_rate": self._combo_value(self.audio_bit_rate),
-                "scrcpy_audio_buffer": self.audio_buffer.value(),
-                "scrcpy_audio_output_buffer": self.audio_output_buffer.value(),
-                "scrcpy_audio_dup": self.audio_dup.isChecked(),
                 "logcat_format": self.logfmt.currentText(),
                 "make_shortcut_first_run": self.shortcut.isChecked(),
                 "auto_update": self.autoupd.isChecked(),

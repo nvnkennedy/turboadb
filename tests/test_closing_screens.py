@@ -143,7 +143,7 @@ def workers(monkeypatch):
     made = {"launches": [], "stops": [], "record_closes": []}
 
     class Launch(_Worker):
-        def __init__(self, handler, opts, compat, log_path):
+        def __init__(self, handler, opts, log_path):
             self.opts, self.cancelled = opts, False
             self.done, self.fail = _Signal(), _Signal()
             made["launches"].append(self)
@@ -347,10 +347,13 @@ class _Recorder:
 
 
 def _record_on_the_device(tab, path, monkeypatch):
-    """Press Record on an idle screen: the device records (screenrecord)."""
+    """Press Record on an idle screen whose renderer is ADB screencap: the
+    device records (screenrecord).  (With scrcpy, Record starts the screen
+    with scrcpy's own --record.)"""
     monkeypatch.setattr(
         mp.QFileDialog, "getSaveFileName", lambda *_a, **_k: (path, "MP4 video (*.mp4)")
     )
+    monkeypatch.setattr(tab.panel, "screen_backend", lambda: "screencap")
     tab.panel._begin_record()
     assert tab.panel._rec_mode == "device" and tab.panel._recording
     assert tab.panel.handler.recording.wait(5)
@@ -440,7 +443,7 @@ def test_quitting_gives_a_scrcpy_recording_its_own_time_to_finish(qapp, window, 
     path = str(tmp_path / "screen.mp4")
 
     class Recorder(_Session):
-        """A windowless scrcpy beside the live screen: stopping it takes a
+        """The screen's scrcpy, recording it (--record): stopping it takes a
         moment, in which it writes the MP4 index."""
 
         def __init__(self):
@@ -457,11 +460,12 @@ def test_quitting_gives_a_scrcpy_recording_its_own_time_to_finish(qapp, window, 
     tab = _open(window, _Tab())
     panel = tab.panel
     recorder = Recorder()
-    panel._recording, panel._rec_mode = True, "parallel"
-    panel._rec_path, panel._rec_session = path, recorder
+    panel._recording, panel._rec_mode = True, "integrated"
+    panel._rec_path, panel._scrcpy, panel._win_title = path, recorder, None
     window.close()
     assert os.path.getsize(path) > 0
-    assert recorder.stop_calls == [{"timeout": mp._RecorderStopThread.CLOSE_TIMEOUT}]
+    assert recorder.stop_calls == [{"timeout": mp._RecWaitThread.CLOSE_TIMEOUT}]
+    assert mp._RecWaitThread.CLOSE_TIMEOUT >= 15
     _wait_for_workers(qapp, panel)
 
 
