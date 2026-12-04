@@ -1231,7 +1231,24 @@ class _IdleScreen(QWidget):
         frame_h = min(frame_h, max(0.0, area_h - 8))
         return QRectF((area_w - frame_w) / 2.0, (area_h - frame_h) / 2.0, frame_w, frame_h)
 
+    def _fit(self) -> None:
+        """On a short area (a head unit's display tile) leave out the glyph,
+        then the explanation, then the second button, until the rest fits:
+        squeezed together they overlapped and the last button was cut off."""
+        squeezed = getattr(self, "_squeezed", [])
+        for widget in squeezed:
+            widget.setVisible(True)
+        squeezed = []
+        room = self.height() - 8 - 16  # the outline's least margin, the content's
+        for widget in (self.glyph, self.hint, self.btn_window):
+            if self._content_size()[1] <= room:
+                break
+            widget.setVisible(False)
+            squeezed.append(widget)
+        self._squeezed = squeezed
+
     def _place(self) -> None:
+        self._fit()
         frame = self.frame_rect()
         width, height = self._content_size()
         width = int(max(0, min(width, frame.width() - 16)))

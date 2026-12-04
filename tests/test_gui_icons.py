@@ -85,7 +85,8 @@ def test_file_browser_buttons_carry_icons(qapp):
 
     browser = FileBrowser(None)
     try:
-        labels = {b.text(): b for b in browser.findChildren(QPushButton)}
+        # a pane's file buttons are icons since 7.0.0: their name is their accessible name
+        labels = {b.text() or b.accessibleName(): b for b in browser.findChildren(QPushButton)}
         for text in ("Home", "Up", "Refresh", "New folder", "New file", "Edit", "Copy",
                      "Paste", "Rename", "Delete", "Push", "Pull", "/sdcard"):
             assert not labels[text].icon().isNull(), text

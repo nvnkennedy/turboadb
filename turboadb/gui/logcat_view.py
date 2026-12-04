@@ -1285,7 +1285,7 @@ class LogcatPanel(QWidget):
             self.level.addItem(icon(name, tone), label)
         self.level.setToolTip("Minimum log level (applied on the device; a running capture restarts)")
         self.level.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.level.setMinimumContentsLength(12)  # room for the level icon + "Verbose (all)"
+        self.level.setMinimumContentsLength(10)  # room for the level icon + "Verbose (all)"
         # a manual level change clears the crash preset (so it isn't stuck on
         # the crash buffers after the user moves on); guarded during the preset
         self._applying_preset = False
@@ -1308,7 +1308,7 @@ class LogcatPanel(QWidget):
         self.hist.currentIndexChanged.connect(self._sync_start_button)
         # compact in the toolbar; the popup still lists the full mode text
         self.hist.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.hist.setMinimumContentsLength(20)
+        self.hist.setMinimumContentsLength(11)
         self.tag = QLineEdit()
         self.tag.setPlaceholderText("Tag(s)")
         self.tag.setToolTip(
@@ -1317,7 +1317,7 @@ class LogcatPanel(QWidget):
             "tag is silenced. A running capture restarts with it when you "
             "press Enter or leave the box."
         )
-        self.tag.setMaximumWidth(130)
+        self.tag.setMaximumWidth(100)
         self.tag.editingFinished.connect(self._request_restart)
         self.app = QLineEdit()
         self.app.setPlaceholderText("App")
@@ -1327,7 +1327,7 @@ class LogcatPanel(QWidget):
             "(logcat --pid). Looked up when the capture starts, so restart "
             "the capture after the app restarts."
         )
-        self.app.setMaximumWidth(150)
+        self.app.setMaximumWidth(100)
         self.app.editingFinished.connect(self._request_restart)
         self.filt = QLineEdit()
         self.filt.setPlaceholderText("Filter (regex, any case)…")
@@ -1368,7 +1368,7 @@ class LogcatPanel(QWidget):
             "still apply; matches get a bright marker."
         )
         self.hl.setToolTip(self._hl_tip)
-        self.hl.setMaximumWidth(170)
+        self.hl.setMaximumWidth(130)
         self.hl.addAction(icon("search"), QLineEdit.LeadingPosition)
         self._hl_note = self.hl.addAction(icon("alert", "amber"), QLineEdit.TrailingPosition)
         self._hl_note.setVisible(False)
@@ -1403,8 +1403,11 @@ class LogcatPanel(QWidget):
         ctrl.addWidget(self.btn_case)
         ctrl.addWidget(self.hl)
         ctrl.addSpacing(8)
-        # secondary (right)
+        # secondary (right): icons with their name as tooltip (7.0.0), so the
+        # whole toolbar fits on one row on a laptop screen
+        from .qtutil import icon_only
         for w in (self.btn_crash, self.btn_clear, self.btn_save):
+            icon_only(w)
             ctrl.addWidget(w)
         lay.addWidget(toolbar)
 

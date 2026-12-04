@@ -138,7 +138,8 @@ class Client:
 
     def set_ui(self, **parts) -> dict:
         """Show or hide parts of the window (menubar, ribbon, sidebar,
-        statusbar, log), the Webcam page (``webcam_page``), or set ``theme``."""
+        statusbar, log; ``toolbar`` and ``tree`` name the ribbon and the
+        sidebar too), the Webcam page (``webcam_page``), or set ``theme``."""
         return self.request("POST", "/ui", parts)
 
     def dialog(self, name: str) -> dict:
@@ -297,7 +298,8 @@ def launch(parent: Optional[int] = None, *, exe: Optional[str] = None, hide: Seq
     until its control API answers.
 
     *hide* leaves out parts of its window (menubar, ribbon, sidebar,
-    statusbar, log).  Raises TurboADBError when it did not start within
+    statusbar, log; toolbar and tree are the ribbon's and the sidebar's
+    7.0.0 names).  Raises TurboADBError when it did not start within
     *timeout* seconds (its first start may fetch adb and scrcpy)."""
     token = secrets.token_urlsafe(32)
     folder = tempfile.mkdtemp(prefix="turboadb-embed-")

@@ -78,6 +78,10 @@ def normalize_session(session: dict) -> dict:
         )
         normalized["adb_port"] = _port(session.get("adb_port"), "adb_port", 5037)
         normalized["serial"] = _text(session.get("serial"), "serial")
+    # The folder it sits in, in the session tree (7.0.0); none: the top level.
+    folder = _text(session.get("folder"), "folder")
+    if folder:
+        normalized["folder"] = folder
     return normalized
 
 
@@ -266,6 +270,35 @@ class SessionStore:
     def delete(self, name: str):
         def change(targets):
             targets[:] = [s for s in targets if s["name"] != name]
+
+        self._update(change)
+
+    def set_folder(self, name: str, folder: str = "") -> None:
+        """Put the target *name* in *folder* ("" for none)."""
+        folder = _text(folder, "folder")
+
+        def change(targets):
+            for target in targets:
+                if target["name"] == name:
+                    if folder:
+                        target["folder"] = folder
+                    else:
+                        target.pop("folder", None)
+
+        self._update(change)
+
+    def rename_folder(self, folder: str, new: str = "") -> None:
+        """Rename *folder* to *new* for every target in it; ``new=""`` takes
+        them out of the folder (it is gone, the targets stay)."""
+        new = _text(new, "folder")
+
+        def change(targets):
+            for target in targets:
+                if target.get("folder") == folder:
+                    if new:
+                        target["folder"] = new
+                    else:
+                        target.pop("folder", None)
 
         self._update(change)
 

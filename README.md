@@ -16,6 +16,8 @@
 
 ---
 
+> **7.0.0:** a new look with more room for the pages, MobaXterm style: the menus and a compact toolbar share one row, a session tree (connected devices, saved targets in folders, recent sessions) folds to a slim rail while a device is open, device tabs show the device's kind and state, page toolbars fit one row, a two-tone icon set, and an F11 work area; on a 1366 × 768 screen a page gets 1340 × 647 pixels instead of 1076 × 578. Every feature stays, and a program that holds TurboADB needs no change (`ribbon` / `sidebar` are also `toolbar` / `tree`).
+>
 > **6.8.0:** the screen starts scrcpy as you would start it by hand - only the serial, the display you picked, the window flags and the audio (a head unit's car playback: `--audio-source=playback --audio-dup --require-audio`); no forced OpenGL renderer, bit rate or compatibility profile any more, so an embedded picture keeps moving; audio is on or off and a change restarts the running screen in place; recording is scrcpy's own `--record`; Settings › adb & scrcpy opens in front of Settings.
 >
 > **6.7.0:** the newest adb and scrcpy run, also over an older path set in Settings ("Use exactly this copy" keeps one); a device tab starts the scrcpy Settings names now; a head unit's screen forwards its sound (car playback) in Compatibility mode too; scrcpy updates also where GitHub's API is blocked or used up, through the Windows proxy settings when needed, or through winget, and say why when they can't (`turboadb tools doctor` shows each step towards Google and GitHub); an embedded screen that stays black is started again once, its scrcpy log kept.
@@ -53,7 +55,7 @@ steps, the **CLI** command, and the **Python** call.
 
 - [Install](#install)
 - [First, target a device](#first-target-a-device) — the `-s` / config every command needs
-- [The app at a glance](#the-app-at-a-glance) — top bar, sidebar, device tabs, themes
+- [The app at a glance](#the-app-at-a-glance) — top row, session tree, device tabs, themes
 - **Feature guide**
   - [Interactive shell](#interactive-shell) · [Logcat](#logcat) · [Files](#files-pushpull) · [Apps](#apps)
   - [Device controls](#device-controls): [keys](#keys--input) · [media & connectivity](#media--connectivity) · [screen & launchers](#screen--app-launchers) · [keyboard](#on-screen-keyboard)
@@ -75,7 +77,7 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-6.8.0-win64.exe`** from the
+1. Download **`TurboADB-7.0.0-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
@@ -88,7 +90,7 @@ TurboADB is published on GitHub Releases, not on PyPI, so pip installs the wheel
 attached to the release:
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl
 ```
 
 On Windows this already includes the app: the package carries the same
@@ -98,7 +100,7 @@ replace the packaged file). To run the GUI from the Python code instead — on
 Linux or macOS, for example — add the GUI extra:
 
 ```bash
-pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl"
+pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl"
 ```
 
 Then use any of: `turboadb-gui` (the app), `turboadb <command>` (the CLI), or
@@ -120,9 +122,10 @@ changes between local, network, and remote.
 **In the GUI** — click **Connect ▾ → Connect to a device…** and choose how it is
 connected: **USB**, **Network** (IP and port) or **Remote** (a device on another
 PC's adb server). Attached devices also show live under **Connected** in the
-left sidebar; double-click one to open it in a tab. **Connect ▾** also has
-**Discover Wi-Fi devices** and **Pair device** (Android 11+), and a USB device
-can switch itself to Wi-Fi with **More ▾ → Go wireless (USB → Wi-Fi)**.
+session tree on the left; double-click one to open it in a tab. **Discover** and
+**Pair** on the toolbar (also in **Connect ▾**) find and pair wireless-debugging
+devices (Android 11+), and a USB device can switch itself to Wi-Fi with
+**More ▾ → Go wireless (USB → Wi-Fi)**.
 
 **CLI** — list first, then pass `-s`:
 
@@ -160,26 +163,34 @@ abort a run.
 
 ## The app at a glance
 
-- **Top bar** — **Connect ▾** (connect, save a target, discover Wi-Fi devices,
-  pair, restart ADB), **ADB server ▾** (deploy to remote machines, share this
-  PC's devices, stop sharing), **Tools ▾** (check for updates, reinstall ADB and
-  scrcpy, open the host webcam, create shortcuts), then icons for the theme, the
-  log panel, settings and help.
+- **Top row** — the menus, then the toolbar: **Connect ▾** (connect, save a
+  target, discover Wi-Fi devices, pair, restart ADB), **New target**,
+  **Discover**, **Pair**, **Run on all**, **ADB server ▾** (deploy to remote
+  machines, share this PC's devices, stop sharing), **Tools ▾** (check for
+  updates, adb & scrcpy, open the host webcam, create shortcuts), then icons for
+  the theme, the log panel, settings and help. **F11** (or **⛶** beside the device
+  tabs) leaves only the device tabs and their pages until you press it again.
 - **Closing TurboADB closes ADB and scrcpy** — any mirror window it opened is
   closed and the adb server it started is stopped, so nothing keeps the device
   busy after you quit. A server it did not start (Android Studio's, a
   script's) or one shared with other machines (`turboadb serve`) is left
   alone, and **Settings → Startup** turns this off (separate mirror windows
   then stay open too).
-- **Devices sidebar** — **Connected** devices and **Saved targets**. Every device
-  you connect is saved as a target automatically (named after the device, never
-  twice; turn this off in **Settings → Startup**). Type in the search box to
-  filter or quick-connect to a host; hide the sidebar with **‹** or Ctrl+B.
+- **Session tree** — **Connected** devices, **Saved targets** and **Recent**
+  sessions, each a branch that opens and closes. Every device you connect is
+  saved as a target automatically (named after the device, never twice; turn
+  this off in **Settings → Startup**); right-click a target › **Move to folder**
+  to sort targets into folders. Type in the search box to filter or
+  quick-connect to a host. While a device tab is open the tree folds to a slim
+  rail with each connected device's icon (a click opens it); **›** or Ctrl+B
+  brings the tree back, and its pin keeps it open.
 - **Device tabs** — every device gets **Terminal**, **Logcat**, **Files**,
   **Device Control**, **Apps** and **Phone** (plus **IVI Displays** on cars and
   multi-display devices, and **Webcam** when **View → Webcam page in device tabs**
-  is ticked). **Screen ▾**, **Screenshot**, **Reboot ▾** and **More ▾** sit at the
-  right end of that row. **More ▾** holds **Split view** (Terminal, Device
+  is ticked). A tab's icon says what the device is (phone, head unit, tablet,
+  TV, emulator, terminal session) with a dot for its state. **Screen ▾** and the
+  **Screenshot**, **Reboot ▾** and **More ▾** icons sit at the right end of the
+  page row. **More ▾** holds **Split view** (Terminal, Device
   Control, Files and Logcat side by side, stacked or in a grid), **Device
   health…**, **Build details…**, **Root and mount**, **Go wireless (USB → Wi-Fi)**
   and **Capture bugreport…**.

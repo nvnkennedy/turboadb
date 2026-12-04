@@ -58,7 +58,7 @@ def test_bad_options_end_before_any_window(qapp):
     from turboadb.gui import app
 
     assert app.main(["--embed-into", "zero"]) == 2
-    assert app.main(["--hide", "toolbar"]) == 2
+    assert app.main(["--hide", "taskbar"]) == 2  # (toolbar and tree are parts since 7.0.0)
 
 
 # ---- the Qt widget ------------------------------------------------------------------------

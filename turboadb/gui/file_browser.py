@@ -2069,6 +2069,14 @@ class FileBrowser(QWidget):
         self.btn_new_tab.clicked.connect(self._request_new_tab)
         self.btn_new_tab.hide()  # shown once a device tab listens (showEvent)
         qbar.addWidget(self.btn_new_tab)
+        # the shortcuts and drag hints (the line under the lists before 7.0.0)
+        from PyQt5.QtWidgets import QToolButton
+        self._hint_button = QToolButton()
+        self._hint_button.setObjectName("iconButton")
+        self._hint_button.setCheckable(True)
+        self._hint_button.setIcon(icon("help", "blue"))
+        self._hint_button.setAccessibleName("Shortcuts and drag hints")
+        qbar.addWidget(self._hint_button)
         # Not Ctrl+T/Ctrl+W: the main window owns those (new session / close
         # tab), and a second binding would make both ambiguous.
         QShortcut(QKeySequence("Ctrl+Shift+T"), self, self._request_new_tab,
@@ -2246,6 +2254,7 @@ class FileBrowser(QWidget):
         self.transfer_panel.open_requested.connect(self._open_transfer_location)
         self.transfer_panel.details_toggled.connect(self._on_transfer_details_toggled)
 
+        _HINT_SEP = "   ·   "
         delete_hint = "Del Recycle Bin   ·   Shift+Del Delete permanently" if recycle_bin_available() else \
             "Del Delete"
         self.hint = QLabel("Drag files between panes or from Explorer   ·   drag beside the names "
@@ -2253,7 +2262,14 @@ class FileBrowser(QWidget):
                            f"F4 Edit   ·   F5 Refresh   ·   {delete_hint}")
         self.hint.setObjectName("mutedHint")
         self.hint.setWordWrap(True)
+        # 7.0.0: the hint line is the ? button's tooltip in the folders row
+        # (a click shows the line again), so the lists keep the height.
+        self.hint.setVisible(False)
         body.addWidget(self.hint)
+        help_button = getattr(self, "_hint_button", None)
+        if help_button is not None:
+            help_button.setToolTip(self.hint.text().replace(_HINT_SEP, chr(10)))
+            help_button.toggled.connect(self.hint.setVisible)
 
         # Shortcuts.  Each pane has its own set, scoped to the pane, so they
         # work after clicking Up, Refresh or a pane button too (and two
@@ -2332,13 +2348,16 @@ class FileBrowser(QWidget):
 
     @staticmethod
     def _pane_foot(status: QLabel, ops) -> QWidget:
-        """A pane's footer: its status line over its file buttons."""
+        """A pane's footer, one slim row: its file buttons (icons), its status
+        line, and Delete on the right."""
+        row, delete = ops
         foot = QWidget()
-        lay = QVBoxLayout(foot)
+        lay = QHBoxLayout(foot)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(8)
+        lay.setSpacing(6)
+        lay.addLayout(row, 1)  # the icons take the spare width (and wrap only when cramped)
         lay.addWidget(status)
-        lay.addLayout(ops)
+        lay.addWidget(delete)
         return foot
 
     @staticmethod
@@ -2373,8 +2392,11 @@ class FileBrowser(QWidget):
 
     @staticmethod
     def _pane_ops(actions, delete_slot):
-        """A pane's file-operation row: plain actions left, Delete on the right."""
+        """A pane's file operations: ``(row of icon buttons, Delete)``.  Each
+        icon's name is its tooltip and accessible name (7.0.0: one slim row,
+        so the lists keep the height)."""
         from .flowlayout import ToolbarFlowLayout
+        from .qtutil import icon_only
 
         row = ToolbarFlowLayout(hspacing=2, vspacing=6)
         for text, fn in actions:
@@ -2384,16 +2406,15 @@ class FileBrowser(QWidget):
             if text in _PANE_OP_TIPS:
                 b.setToolTip(_PANE_OP_TIPS[text])
             b.clicked.connect(fn)
+            icon_only(b)
             row.addWidget(b)
-        row.addStretch(1)
         delete = QPushButton("Delete")
         delete.setProperty("role", "danger")
         delete.setObjectName("paneOp")
         delete.setFocusPolicy(Qt.TabFocus)
         delete.setIcon(icon("trash", "on-danger"))
         delete.clicked.connect(delete_slot)
-        row.addWidget(delete)
-        return row
+        return row, delete
 
     def _create_table(self, is_remote: bool = False) -> _FileTableWidget:
         table = _FileTableWidget(is_remote=is_remote, parent=self)

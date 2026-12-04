@@ -7,8 +7,11 @@ Pass ``tone`` to colour-code an icon: ``"blue"``, ``"green"``, ``"amber"``,
 roles ``"accent"``, ``"text"``, ``"dim"``, ``"ok"``, ``"warn"``, ``"danger"``
 (see :func:`theme.hue`). Disabled icons use the theme's muted frame colour.
 
-The drawings are original, deliberately simple shapes in the common outline
-icon style, so they stay legible at 16-20 px.
+The drawings are original, deliberately simple shapes, so they stay legible at
+16-20 px.  Since 7.0.0 they are two-tone: the main shape of most icons holds a
+soft wash of the icon's own colour under its outline (see ``_TWO_TONE``), so a
+row of icons reads as colour at a glance instead of thin grey lines.
+:func:`device_icon` draws a device's kind with a dot for its state.
 """
 
 from __future__ import annotations
@@ -80,6 +83,19 @@ ICONS: Dict[str, str] = {
     "clock": '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3.5 2"/>',
     "monitor": '<rect x="2" y="3.5" width="20" height="13.5" rx="2"/><path d="M8 21h8M12 17v4"/>',
     "smartphone": '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>',
+    # ---- device kinds (with "smartphone", "car", "monitor" and "terminal") ----
+    "tablet": '<rect x="3.5" y="3" width="17" height="18" rx="2.5"/><path d="M10.5 18h3"/>',
+    "emulator": (
+        '<rect x="6" y="2" width="12" height="20" rx="2.5"/>'
+        '<path d="m10.2 9.5-2 2.5 2 2.5M13.8 9.5l2 2.5-2 2.5"/>'
+    ),
+    # a command sent to every device: a terminal in front of another
+    "run-all": (
+        '<rect x="6.5" y="2.5" width="15" height="12.5" rx="2"/>'
+        '<rect x="2.5" y="8.5" width="15" height="13" rx="2"/>'
+        '<path d="m6 13 2.2 2-2.2 2M10.5 18h3.5"/>'
+    ),
+    "plus-circle": '<circle cx="12" cy="12" r="9.5"/><path d="M12 7.5v9M7.5 12h9"/>',
     "car": (
         '<path d="M3 17v-4l2.2-5.6A2 2 0 0 1 7.1 6h9.8a2 2 0 0 1 1.9 1.4L21 13v4'
         'a1 1 0 0 1-1 1h-1.5a1 1 0 0 1-1-1v-1h-11v1a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>'
@@ -109,10 +125,16 @@ ICONS: Dict[str, str] = {
         'M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'
     ),
     "moon": '<path d="M20.5 13A8.5 8.5 0 1 1 11 3.5a6.5 6.5 0 0 0 9.5 9.5z"/>',
-    "panel-bottom": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14.5h18"/>',
+    "panel-bottom": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M3 14.5h18V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
+    ),
     "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9.5 4v16"/><path d="M5.5 8h2M5.5 11h2"/>',
     "chevron-left": '<path d="m15 5-7 7 7 7"/>',
     "chevron-right": '<path d="m9 5 7 7-7 7"/>',
+    "chevron-down": '<path d="m5 9 7 7 7-7"/>',
+    # keep a panel open: a pushpin
+    "pin": '<path d="M9 3h6l-1 6.5 3 3V14H7v-1.5l3-3z"/><path d="M12 14v7"/>',
     "bookmark": '<path d="M6.5 3h11a1 1 0 0 1 1 1v17l-6.5-4-6.5 4V4a1 1 0 0 1 1-1z"/>',
     # a phone with live-connection waves: devices attached right now
     "phone-link": (
@@ -268,6 +290,50 @@ ICONS: Dict[str, str] = {
     "list": '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
 }
 
+# Two-tone: icon name -> the shapes (counted from 0, in the drawing's order)
+# that get a soft wash of the icon's colour under their outline.
+_SOFT = ' fill="currentColor" fill-opacity="0.3"'
+_TWO_TONE = {
+    "terminal": (0,), "logcat": (1,), "file": (0,), "file-plus": (0,), "apps": (0, 3),
+    "video": (0,), "phone": (0,), "phone-incoming": (0,), "phone-outgoing": (0,),
+    "phone-missed": (0,), "phone-off": (0,), "message": (0,), "send": (1,), "user": (0,),
+    "clock": (0,), "monitor": (0,), "smartphone": (0,), "tablet": (0,), "emulator": (0,),
+    "run-all": (1,), "plus-circle": (0,), "car": (0,), "displays": (0, 3), "usb": (4,),
+    "plug": (1,), "server": (0, 1), "wrench": (0,), "sun": (0,), "moon": (0,),
+    "panel-bottom": (1,), "sidebar": (0,), "bookmark": (0,), "phone-link": (0,),
+    "screen-control": (0,), "pin": (0,), "settings": (1,), "help": (0,), "info": (0,), "alert": (0,),
+    "search": (0,), "zoom-in": (0,), "zoom-out": (0,), "filter": (0,), "edit": (1,),
+    "rename": (0,), "shield": (0,), "heart": (0,), "chip": (0,), "bug": (0,), "columns": (0,),
+    "back": (0,), "home": (0,), "recents": (0,), "bell": (0,), "house": (1,),
+    "volume-down": (0,), "volume-up": (0,), "mute": (0,), "play": (0,), "pause": (0, 1),
+    "play-pause": (0,), "stop": (0,), "skip-back": (0,), "skip-forward": (0,), "camera": (0,),
+    "battery": (0,), "airplane": (0,), "screen-on": (0,), "screen-off": (0,), "globe": (0,),
+    "youtube": (0,), "music": (1, 2), "map": (0,), "store": (0,), "image": (0,),
+    "calculator": (0,), "keyboard": (0,), "backspace": (0,), "copy": (0,), "paste": (0,),
+    "save": (0,), "trash": (1,), "eraser": (0,), "zap": (0,),
+}
+
+
+def _two_tone(body: str, shapes) -> str:
+    """*body* with the soft wash added to its shapes numbered *shapes*; a
+    shape that already sets its own fill keeps it."""
+    import re
+
+    parts = re.split(r"(<[^>]+/>)", body)
+    number = -1
+    for index, part in enumerate(parts):
+        if not part.startswith("<"):
+            continue
+        number += 1
+        if number in shapes and "fill=" not in part:
+            parts[index] = part[:-2] + _SOFT + "/>"
+    return "".join(parts)
+
+
+for _name, _shapes in _TWO_TONE.items():
+    ICONS[_name] = _two_tone(ICONS[_name], _shapes)
+del _name, _shapes
+
 # Alternative names used by callers.
 ALIASES: Dict[str, str] = {
     "screen": "monitor",
@@ -296,7 +362,23 @@ ALIASES: Dict[str, str] = {
     "end-call": "phone-off",
     "sms": "message",
     "ivi": "car",
+    "tv": "monitor",
+    "broadcast": "run-all",
 }
+
+# A device's kind -> (icon, tone): on its tab, in the session tree and on the
+# rail.  The kind comes from ro.build.characteristics (automotive, tablet, tv)
+# or the serial (emulator-5554); anything else is a phone.
+DEVICE_KINDS: Dict[str, Tuple[str, str]] = {
+    "phone": ("smartphone", "green"),
+    "car": ("car", "pink"),
+    "tablet": ("tablet", "blue"),
+    "tv": ("monitor", "purple"),
+    "emulator": ("emulator", "orange"),
+    "terminal": ("terminal", "teal"),
+}
+# A connection state -> the palette role of its dot.
+STATE_TONES = {"ok": "ok", "warn": "warn", "error": "danger"}
 
 _RENDERERS: Dict[Tuple[str, str, float], object] = {}
 _DRAWINGS: dict = {}  # (name, colour, width, side, scale) -> QPixmap
@@ -426,6 +508,93 @@ def icon_in(name: str, colour: str, *, width: float = 1.9):
     from PyQt5.QtGui import QIcon
 
     return QIcon(_engine_class()(ALIASES.get(name, name), None, width, colour))
+
+
+_DEVICE_ENGINE = None
+
+
+def _device_engine_class():
+    """An icon engine that draws a vector icon with a state dot in its lower
+    right corner, cut out of the icon so it reads on any background."""
+    global _DEVICE_ENGINE
+    if _DEVICE_ENGINE is not None:
+        return _DEVICE_ENGINE
+    from PyQt5.QtCore import QPointF, QRect, Qt
+    from PyQt5.QtGui import QColor, QPainter, QPixmap
+
+    base = _engine_class()
+
+    class _DeviceIconEngine(base):
+        def __init__(self, name, tone=None, width=1.9, fixed=None, state=None):
+            super().__init__(name, tone, width, fixed)
+            self.state = state
+
+        def paint(self, painter, rect, mode, state):
+            if not self.state:
+                super().paint(painter, rect, mode, state)
+                return
+            side = min(rect.width(), rect.height())
+            device = painter.device()
+            ratio = device.devicePixelRatioF() if device is not None else 1.0
+            pixels = max(1, int(round(side * ratio)))
+            canvas = QPixmap(pixels, pixels)
+            canvas.setDevicePixelRatio(ratio)  # drawn below in logical pixels
+            canvas.fill(Qt.transparent)
+            p = QPainter(canvas)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.drawPixmap(0, 0, self.drawing(self.colour(mode), side, ratio))
+            dot = side * 0.22  # the dot's radius
+            centre = QPointF(side - dot - side * 0.02, side - dot - side * 0.02)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0))
+            p.setCompositionMode(QPainter.CompositionMode_Clear)  # a ring cut out
+            p.drawEllipse(centre, dot + side * 0.09, dot + side * 0.09)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            p.setBrush(QColor(theme.hue(STATE_TONES.get(self.state, self.state))))
+            p.drawEllipse(centre, dot, dot)
+            p.end()
+            painter.drawPixmap(rect.x() + (rect.width() - side) // 2,
+                               rect.y() + (rect.height() - side) // 2, canvas)
+
+        def pixmap(self, size, mode, state):
+            pm = QPixmap(size)
+            pm.fill(Qt.transparent)
+            painter = QPainter(pm)
+            self.paint(painter, QRect(0, 0, size.width(), size.height()), mode, state)
+            painter.end()
+            return pm
+
+        def clone(self):
+            return _DeviceIconEngine(self.name, self.tone, self.width, self.fixed, self.state)
+
+    _DEVICE_ENGINE = _DeviceIconEngine
+    return _DEVICE_ENGINE
+
+
+def device_icon(kind: Optional[str] = "phone", state: Optional[str] = None):
+    """The icon of a device of *kind* (see :data:`DEVICE_KINDS`) with a dot
+    for its connection *state*: ``"ok"`` (green), ``"warn"`` (waiting,
+    unauthorized: amber), ``"error"`` (red), or None for no dot.  It follows
+    theme switches like :func:`icon`."""
+    from PyQt5.QtGui import QIcon
+
+    name, tone = DEVICE_KINDS.get(kind or "phone", DEVICE_KINDS["phone"])
+    return QIcon(_device_engine_class()(name, tone, 1.9, None, state))
+
+
+def device_kind(characteristics: str = "", serial: str = "", automotive: bool = False) -> str:
+    """The kind of a device for :func:`device_icon`, from its
+    ``ro.build.characteristics`` and its serial."""
+    found = str(characteristics or "").lower()
+    if automotive or "automotive" in found:
+        return "car"
+    if "tv" in found.split(","):
+        return "tv"
+    if "tablet" in found:
+        return "tablet"
+    if str(serial or "").startswith("emulator-"):
+        return "emulator"
+    return "phone"
 
 
 def pixmap(name: str, size: int, tone: Optional[str] = None):

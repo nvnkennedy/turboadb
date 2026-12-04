@@ -158,10 +158,10 @@ class WelcomeScreen(QScrollArea):
         for icon_name, tone, line in (
             ("usb", "green",
              "Plug in a device (or enable wireless debugging) — it appears under "
-             "Connected in the sidebar; double-click it to open."),
+             "Connected in the session tree; double-click it to open."),
             ("plus", "blue",
              "Saved targets keep phones and head units one click away — "
-             "use + in the sidebar to add one."),
+             "use + in the session tree to add one."),
             ("displays", "purple",
              "Each device opens as a tab with Terminal, Logcat, Files, Device Control, "
              "Apps and Phone pages (View adds Webcam) — toolbar actions apply to the "
@@ -229,7 +229,7 @@ class WelcomeScreen(QScrollArea):
         if n == 0:
             state = "No device connected yet — plug one in or add a target to begin."
         elif n == 1:
-            state = "1 device connected — double-click it in the sidebar to open."
+            state = "1 device connected — double-click it in the session tree to open."
         else:
-            state = f"{n} devices connected — pick one in the sidebar to open."
+            state = f"{n} devices connected — pick one in the session tree to open."
         self._foot.setText(f"{state}    ·    TurboADB {ver}")

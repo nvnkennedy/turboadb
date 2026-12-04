@@ -32,7 +32,7 @@ options, straight from the installed version.
 ## Getting started
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v6.8.0/turboadb-6.8.0-py3-none-any.whl
+pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl
 turboadb doctor                                   # are adb and scrcpy available?
 turboadb tools status                             # which adb / scrcpy run, and are they the newest?
 turboadb devices                                  # what's attached
@@ -345,7 +345,7 @@ same options.
 | `--embed-into HWND` | Live inside this window of another program (its handle, decimal or `0x` hex): fill its client area, follow its size, close when it goes. |
 | `--api-port PORT` | Start the control API on 127.0.0.1 at this port (`0`: any free one). |
 | `--handshake-file FILE` | Write the control API's address and token to FILE once the window is up (as JSON). |
-| `--hide PARTS` | Leave out parts of the window, comma separated: `menubar`, `ribbon`, `sidebar`, `statusbar`, `log`. |
+| `--hide PARTS` | Leave out parts of the window, comma separated: `menubar`, `ribbon` (the toolbar; also `toolbar`), `sidebar` (the session tree; also `tree`), `statusbar`, `log`. |
 | `--json` | Accepted for symmetry; the GUI prints nothing. |
 
 ```bash

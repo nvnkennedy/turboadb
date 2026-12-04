@@ -943,6 +943,7 @@ class _TerminalWidgetBase(QWidget):
     def _build_toolbar(self, layout, *, restart_tip, restart_slot, info_text):
         """Add the action row. Call :meth:`_attach_terminal` once ``term`` exists."""
         from .flowlayout import ToolbarFlowLayout
+        from .qtutil import icon_only
 
         toolbar = QWidget()
         toolbar.setObjectName("pageToolbar")
@@ -1025,6 +1026,11 @@ class _TerminalWidgetBase(QWidget):
             (restart_adb, "server", "purple"),
         ):
             button.setIcon(icons.icon(glyph, tone))
+        # The less used ones are icons (their name in the tooltip and as their
+        # accessible name), so the row fits on one line and the terminal
+        # keeps the height.
+        for button in (copy, paste, save, clr, restart_shell, restart_adb):
+            icon_only(button)
 
         # ShellPanel fills this with its Android / PowerShell / CMD switcher, so
         # the shell choice and the actions share one row above the terminal.
@@ -4615,10 +4621,12 @@ class _StatePill(QLabel):
     _ERROR_WORDS = ("fail", "timed out", "didn't come back", "lost", "error")
     _WARN_WORDS = ("connecting", "reconnecting", "rebooting", "rebooted", "restarting", "waiting")
 
-    def __init__(self, text=""):
+    def __init__(self, text="", on_state=None):
         super().__init__()
         self.setObjectName("statePill")
+        self._on_state = None
         self.setText(text)
+        self._on_state = on_state  # told of each change of state from now on
 
     def setText(self, text):
         text = str(text or "")
@@ -4638,6 +4646,8 @@ class _StatePill(QLabel):
             self.setProperty("state", state)
             self.style().unpolish(self)
             self.style().polish(self)
+            if self._on_state is not None and state:
+                self._on_state(state)
 
     def full_text(self):
         return self._full_text
@@ -4701,6 +4711,11 @@ class DeviceTab(QWidget):
     # Engine diagnostic lines — for the log panel only, never a notification.
     trace = pyqtSignal(str)
     title_changed = pyqtSignal(str)
+    # What the device is, once its build has said ("phone", "car", "tablet",
+    # "tv", "emulator"; see icons.device_kind): the tab's icon follows.
+    kind_changed = pyqtSignal(str)
+    # The connection's state: "ok", "warn" (connecting, rebooting…) or "error".
+    state_changed = pyqtSignal(str)
     # Relays Device Control's screen session state (True while video shows).
     screen_active = pyqtSignal(bool)
     # Once per tab, after its first successful connect has named the tab
@@ -4780,7 +4795,7 @@ class DeviceTab(QWidget):
         bar.setSpacing(6)
         self.title_label = QLabel(self.session.get("name") or "Device", self)
         self.title_label.hide()
-        self.status = _StatePill("Connecting…")
+        self.status = _StatePill("Connecting…", on_state=self._pill_state)
         self.status.setParent(self)
         self.status.hide()
         chips = QWidget(self)
@@ -4912,6 +4927,15 @@ class DeviceTab(QWidget):
         self.btn_reconnect.clicked.connect(self.reconnect_device)
         self.btn_reconnect.hide()
 
+        # Screen keeps its label; Screenshot, Reboot and More are icons, so
+        # every page of the row fits beside them (6.8.0 hid Phone behind
+        # scroll arrows on a 1366 px screen).
+        for button, tip in ((self.btn_shot, "Screenshot: save a picture of the device screen"),
+                            (self.btn_reboot, "Reboot ▾ the device (system, recovery, bootloader…)"),
+                            (self.btn_more, "More ▾: split view, health, build details, root and "
+                                            "mount, go wireless, bugreport")):
+            button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            button.setToolTip(tip)
         for w in (
             self.btn_reconnect,
             self.btn_restore_split,
@@ -6040,6 +6064,10 @@ class DeviceTab(QWidget):
         if wall is not None:
             wall.set_sdk(self._sdk)
 
+    def _pill_state(self, state: str) -> None:
+        """The state pill changed: the main window's tab icon shows it."""
+        self.state_changed.emit(state)
+
     def _on_device_info(self, handler, info) -> None:
         """Apply optional build identity without affecting transport readiness."""
         if handler is not self.handler:
@@ -6057,6 +6085,10 @@ class DeviceTab(QWidget):
 
         details = dict(details)
         self._automotive = bool(details.get("automotive"))
+        if not self._terminal_only:
+            self.kind_changed.emit(icons.device_kind(
+                details.get("characteristics") or "", getattr(handler, "serial", "") or "",
+                self._automotive))
         self._note_sdk(details.get("sdk"))
         kind_label = details.get("kind_label") or ("Automotive" if self._automotive else "")
         kind_reason = details.get("kind_reason")
@@ -6172,6 +6204,10 @@ class DeviceTab(QWidget):
         extra = self._extra_files_key(widget) is not None
         glyph, tone = _SECTION_ICONS.get("Files" if extra else label, ("apps", None))
         self.inner.setTabIcon(idx, icons.icon(glyph, tone))
+        # the open page is underlined in its own colour
+        set_tone = getattr(self.inner, "set_tab_tone", None)
+        if set_tone is not None:
+            set_tone(widget, tone)
         if extra:
             self._attach_close_button(idx, widget)
         return idx

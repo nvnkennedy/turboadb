@@ -282,7 +282,9 @@ def test_parts_of_the_window(qapp, api, monkeypatch):
                                                       "webcam_page": True, "theme": "light"})
     assert status == 200 and body["result"]["menubar"] is False and body["result"]["log"] is True
     assert ("webcam_page", True) in api.window.calls and ("theme", "light") in api.window.calls
-    assert _ask(qapp, api, "POST", "/v1/ui", {"toolbar": False})[0] == 400
+    # 7.0.0's names of the ribbon and the sidebar are parts too; others are not
+    assert _ask(qapp, api, "POST", "/v1/ui", {"toolbar": False, "tree": True})[0] == 200
+    assert _ask(qapp, api, "POST", "/v1/ui", {"taskbar": False})[0] == 400
     assert _ask(qapp, api, "POST", "/v1/ui", {"menubar": "no"})[0] == 400
     assert _ask(qapp, api, "POST", "/v1/ui", {"theme": "neon"})[0] == 400
 
@@ -508,7 +510,7 @@ def test_the_embedding_options_are_read():
 
 @pytest.mark.parametrize("argv", [
     ["--embed-into", "0"], ["--embed-into", "window"], ["--api-port", "70000"],
-    ["--hide", "menubar,toolbar"],
+    ["--hide", "menubar,taskbar"],  # (toolbar and tree are parts since 7.0.0)
 ])
 def test_bad_embedding_options_are_refused(argv, capsys):
     with pytest.raises(SystemExit):

@@ -382,7 +382,8 @@ def test_the_clear_button_keeps_the_prompt_line(qapp, monkeypatch, tmp_path):
     widget = _local_shell(qapp, monkeypatch, tmp_path)
     try:
         _out(widget.term, "old output\r\n" + CMD)
-        button = next(b for b in widget.findChildren(QPushButton) if b.text() == "Clear")
+        # an icon since 7.0.0: its name is its accessible name and tooltip
+        button = next(b for b in widget.findChildren(QPushButton) if b.accessibleName() == "Clear")
         button.click()  # clicked(bool) must not reach clear()'s keyword
         assert widget.term.toPlainText() == CMD
     finally:

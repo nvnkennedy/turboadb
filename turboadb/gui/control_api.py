@@ -17,6 +17,7 @@ or ``{"ok": false, "error": "…"}`` with a matching HTTP status.
     POST /v1/device                {"serial", "method", "args", "kwargs"}: a device command
     POST /v1/ui                    {"menubar", "ribbon", "sidebar", "statusbar", "log",
                                     "webcam_page": true/false, "theme": name}
+                                   ("toolbar" = "ribbon", "tree" = "sidebar")
     POST /v1/dialog                {"name": "settings"|"new_target"|"connect"|"about"}
     POST /v1/focus                 give TurboADB the keyboard
     POST /v1/quit                  close TurboADB

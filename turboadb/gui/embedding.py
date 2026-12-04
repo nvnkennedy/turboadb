@@ -26,7 +26,10 @@ from typing import Optional, Tuple
 TOKEN_ENV = "TURBOADB_API_TOKEN"
 
 # Parts of the window a host may leave out (--hide, and the API's /v1/ui).
-HIDE_PARTS = ("menubar", "ribbon", "sidebar", "statusbar", "log")
+HIDE_PARTS = ("menubar", "ribbon", "sidebar", "statusbar", "log", "toolbar", "tree")
+# 7.0.0 names the ribbon the toolbar and the sidebar the session tree: either
+# name works, for --hide, the control API and set_ui_parts.
+PART_ALIASES = {"toolbar": "ribbon", "tree": "sidebar"}
 
 
 @dataclass

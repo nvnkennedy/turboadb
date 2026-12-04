@@ -33,7 +33,7 @@ HTTP on `127.0.0.1`, protected by a token.
    variable `TURBOADB_API_TOKEN` (so the token never appears on a command line):
 
    ```text
-   TurboADB-6.8.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
+   TurboADB-7.0.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
    ```
 
    With TurboADB installed in a Python (`pip install "turboadb[gui]"`), start
@@ -44,14 +44,14 @@ HTTP on `127.0.0.1`, protected by a token.
    | `--embed-into HWND` | The area to live in: its handle, in decimal or `0x` hex. |
    | `--api-port PORT` | Start the control API on this port. `0` picks a free one. |
    | `--handshake-file FILE` | Where TurboADB writes how to reach the API, once its window is up. |
-   | `--hide PARTS` | Leave out parts of TurboADB's window, comma separated: `menubar`, `ribbon`, `sidebar`, `statusbar`, `log`. |
+   | `--hide PARTS` | Leave out parts of TurboADB's window, comma separated: `menubar`, `ribbon` (the toolbar; also `toolbar`), `sidebar` (the session tree; also `tree`), `statusbar`, `log`. |
 
 3. **Wait for the handshake file.** TurboADB writes it in one go when it is ready,
    usually within a few seconds:
 
    ```json
    {"api": "http://127.0.0.1:52817/v1", "port": 52817, "token": "…", "pid": 18320,
-    "version": "6.8.0", "api_version": 1, "window": 3540230, "embedded": true}
+    "version": "7.0.0", "api_version": 1, "window": 3540230, "embedded": true}
    ```
 
    If it cannot start, the file says why instead: `{"error": "there is no window 5 to go into", "pid": 18320}`.
@@ -109,7 +109,7 @@ TurboADB's minimum jumps for a moment as it starts.
 
 TurboADB itself runs on PyQt5. In a PySide6 or PyQt6 program whose Python has no
 PyQt5, point the widget at the standalone app:
-`TurboADBWidget(exe=r"C:\Tools\TurboADB-6.8.0-win64.exe")`.
+`TurboADBWidget(exe=r"C:\Tools\TurboADB-7.0.0-win64.exe")`.
 
 [`examples/embed_in_qt.py`](examples/embed_in_qt.py) is a complete program with its
 own toolbar above an embedded TurboADB: `python examples/embed_in_qt.py`, or add
@@ -171,7 +171,7 @@ Shown += async (_, _) =>
 {
     var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     var handshake = Path.Combine(Path.GetTempPath(), $"tadb-{Guid.NewGuid()}.json");
-    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-6.8.0-win64.exe",
+    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-7.0.0-win64.exe",
         $"--embed-into {area.Handle} --api-port 0 --handshake-file \"{handshake}\" --hide menubar")
         { UseShellExecute = false };
     start.Environment["TURBOADB_API_TOKEN"] = token;
@@ -223,7 +223,7 @@ Create a child window as the area, and start TurboADB with its handle:
 HWND area = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE,
                             0, 40, width, height - 40, hMainWnd, nullptr, hInst, nullptr);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", token.c_str());
-std::wstring cmd = L"\"C:\\Tools\\TurboADB-6.8.0-win64.exe\" --embed-into "
+std::wstring cmd = L"\"C:\\Tools\\TurboADB-7.0.0-win64.exe\" --embed-into "
     + std::to_wstring((UINT_PTR)area) + L" --api-port 0 --handshake-file \"" + handshake + L"\"";
 CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", nullptr);
@@ -322,7 +322,7 @@ busy, for example with a dialog open).
 | `POST /v1/screen` | `{"serial", "action": "start" or "stop", "display_id"}` | Starts or stops the device's screen in Device Control. |
 | `POST /v1/device` | `{"serial", "method", "args": [], "kwargs": {}}` | Runs one device command and returns its result: `{"success", "value", "error", …}`. |
 | `GET /v1/ui` | | Which parts show, the Webcam page setting, the theme, and the window's minimum size (see [Size and DPI](#rules-for-a-smooth-embed)). |
-| `POST /v1/ui` | any of `menubar`, `ribbon`, `sidebar`, `statusbar`, `log`, `webcam_page` (true or false) and `theme` | Shows or hides those parts, turns the Webcam page on or off, or changes the theme. |
+| `POST /v1/ui` | any of `menubar`, `ribbon` (or `toolbar`), `sidebar` (or `tree`), `statusbar`, `log`, `webcam_page` (true or false) and `theme` | Shows or hides those parts, turns the Webcam page on or off, or changes the theme. `GET /v1/ui` reports both names of each part. |
 | `POST /v1/dialog` | `{"name": "settings", "new_target", "connect" or "about"}` | Opens one of TurboADB's dialogs (for a program that hides TurboADB's menu bar). |
 | `GET /v1/events?after=N&wait=S` | | What happened since event `N`, waiting up to `S` seconds (60 at most) for something. |
 | `POST /v1/focus` | | Gives TurboADB the keyboard (when your window is the active one). |
@@ -396,6 +396,27 @@ uses the same adb and scrcpy as TurboADB's window, and the same updates:
   ```
 
   See [`turboadb audio`](CLI.md#turboadb-audio) for every option, event and exit code.
+
+## TurboADB 7.0.0's layout inside your program
+
+7.0.0 redesigned TurboADB's window (MobaXterm style). A program that holds it
+needs no change:
+
+- **The parts keep their names.** `ribbon` is now the toolbar, which shares the
+  top row with the menus, and `sidebar` the session tree (connected devices,
+  saved targets in folders, recent sessions). `toolbar` and `tree` name the same
+  parts. With the menu bar hidden and the toolbar shown, the toolbar has the top
+  row to itself; with both hidden there is no top row.
+- **The tree folds to a 26 px rail when a device tab opens**, as a host's
+  `set_ui(sidebar=False)` on `tab_opened` already did; the rail is as wide as
+  6.8.0's handle and shows the connected devices' icons. `set_ui(sidebar=True)`
+  shows the tree again.
+- **Inside your area** you see the new icons, device tabs that show the device's
+  kind and state, and slimmer rows; every page, its name in the API and its
+  controls are those of 6.8.0.
+- **The minimum size did not grow**: Device Control still needs 720 × 348 of
+  TurboADB's pixels. F11 (TurboADB's work area) hides its own parts only; any
+  `set_ui(...)` leaves the work area first.
 
 ## Rules for a smooth embed
 

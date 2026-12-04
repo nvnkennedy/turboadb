@@ -21,11 +21,17 @@ class AnimatedTabWidget(QTabWidget):
     to paint a device twice and corrupt the second terminal's rendering), and
     the page is not slid in either. Moving it uncovered a strip of what was
     there before, and dragged the embedded scrcpy window along with it.
+
+    The indicator is drawn under the open tab, or along its top with
+    ``indicator_edge="top"`` (the device tabs' stripe), in the colour of the
+    tone given to that page with :meth:`set_tab_tone` (the accent without one).
     """
 
-    def __init__(self, parent=None, *, transition_ms: int = 145):
+    def __init__(self, parent=None, *, transition_ms: int = 145, indicator_edge: str = "bottom"):
         super().__init__(parent)
         self._transition_ms = max(0, int(transition_ms))
+        self._indicator_edge = "top" if indicator_edge == "top" else "bottom"
+        self._tab_tones = {}  # page widget -> tone of its indicator
         self._tab_indicator = QFrame(self.tabBar())
         self._tab_indicator.setObjectName("animatedTabIndicator")
         self._tab_indicator.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -96,8 +102,44 @@ class AnimatedTabWidget(QTabWidget):
         rect = self.tabBar().tabRect(index)
         if not rect.isValid() or rect.width() < 1:
             return None
+        if self._indicator_edge == "top":
+            return QRect(rect.left() + 1, rect.top(), max(1, rect.width() - 2), 2)
         height = 3
         return QRect(rect.left(), max(rect.top(), rect.bottom() - height + 1), rect.width(), height)
+
+    def set_tab_tone(self, widget, tone) -> None:
+        """Colour the indicator of *widget*'s tab with *tone* (a theme tone such
+        as ``"teal"``; None for the accent)."""
+        if tone:
+            self._tab_tones[widget] = str(tone)
+        else:
+            self._tab_tones.pop(widget, None)
+        if widget is self.currentWidget():
+            self._apply_indicator_tone(self.currentIndex())
+
+    def tab_tone(self, widget):
+        return self._tab_tones.get(widget)
+
+    def tabRemoved(self, index):  # noqa: N802 (Qt's name)
+        """Forget the tones of pages that left (a closed tab's page is deleted)."""
+        kept = {}
+        for widget, tone in self._tab_tones.items():
+            try:
+                if self.indexOf(widget) >= 0:
+                    kept[widget] = tone
+            except RuntimeError:  # its C++ object is gone already
+                pass
+        self._tab_tones = kept
+        super().tabRemoved(index)
+
+    def _apply_indicator_tone(self, index) -> None:
+        widget = self.widget(index) if 0 <= index < self.count() else None
+        tone = self._tab_tones.get(widget) or ""
+        if (self._tab_indicator.property("tone") or "") != tone:
+            self._tab_indicator.setProperty("tone", tone or None)
+            style = self._tab_indicator.style()
+            style.unpolish(self._tab_indicator)
+            style.polish(self._tab_indicator)
 
     def _sync_tab_indicator(self):
         """Place the underline immediately after a resize/layout change."""
@@ -111,6 +153,7 @@ class AnimatedTabWidget(QTabWidget):
 
     def _animate_tab_indicator(self, index):
         """Slide the active underline; never animate or reparent the page."""
+        self._apply_indicator_tone(index)
         self._pending_indicator_index = index
         self._indicator_timer.start()
 
@@ -130,6 +173,20 @@ class AnimatedTabWidget(QTabWidget):
         self._indicator_animation.setEndValue(rect)
         self._tab_indicator.show()
         self._indicator_animation.start()
+
+
+def icon_only(button) -> None:
+    """Show *button* as its icon alone.  Its label becomes its accessible name
+    and leads its tooltip, so the keyboard, screen readers and a hover still
+    name it."""
+    text = button.text().replace("&", "")
+    if not text:
+        return
+    button.setAccessibleName(text)
+    tip = button.toolTip()
+    button.setToolTip(text if not tip else (tip if tip.startswith(text) else f"{text}: {tip}"))
+    button.setText("")
+    button.setProperty("iconOnly", True)  # a narrower padding (theme.py)
 
 
 def _unpark(t) -> None:
@@ -314,6 +371,12 @@ def close_jobs(jobs, names=("done", "fail")) -> None:
 # The second, smaller and dimmer line of a list row (a device's serial and
 # state, a saved target's address): item.setData(SECOND_LINE, "...").
 SECOND_LINE = 0x0100 + 1  # Qt.UserRole + 1
+# How far a row is drawn in from the list's left edge, in pixels (the session
+# tree's levels): item.setData(INDENT, 14).
+INDENT = 0x0100 + 2
+# A row that opens and closes (a folder of saved targets): True while open,
+# False while closed; the delegate draws its ▾ / ▸ in the indent.
+BRANCH_OPEN = 0x0100 + 3
 
 
 def make_two_line_delegate(parent):
@@ -342,7 +405,33 @@ def make_two_line_delegate(parent):
                 size.setHeight(size.height() + QFontMetrics(self._small(option.font)).height() + 2)
             return size
 
+        @staticmethod
+        def _indented(option, index):
+            """*option* moved in by the row's INDENT, and its ▾ / ▸ drawn there."""
+            indent = int(index.data(INDENT) or 0)
+            if not indent:
+                return option
+            moved = QStyleOptionViewItem(option)
+            moved.rect = option.rect.adjusted(indent, 0, 0, 0)
+            return moved
+
+        @staticmethod
+        def _twisty(painter, option, index):
+            state = index.data(BRANCH_OPEN)
+            if state is None:
+                return
+            from . import icons
+
+            side = 12
+            indent = int(index.data(INDENT) or 0)
+            left = option.rect.left() + max(0, indent - side - 1)
+            top = option.rect.top() + (option.rect.height() - side) // 2
+            icons.icon("chevron-down" if state else "chevron-right", "dim").paint(
+                painter, QRect(left, top, side, side))
+
         def paint(self, painter, option, index):
+            self._twisty(painter, option, index)
+            option = self._indented(option, index)
             second = index.data(SECOND_LINE)
             if not second:
                 super().paint(painter, option, index)

@@ -462,6 +462,8 @@ def _tone_rules(name: str) -> str:
             f" {{ background: {tint(tone, name, 0.18)}; border-color: {hue(tone, name)}; }}"
         )
         rules.append(f'QLabel[tone="{tone}"] {{ color: {hue(tone, name)}; }}')
+        # the open tab's stripe in its page's or device's colour
+        rules.append(f'QFrame#animatedTabIndicator[tone="{tone}"] {{ background: {hue(tone, name)}; }}')
     rules.append(
         "QPushButton[tone]:disabled, QToolButton[tone]:disabled"
         f" {{ background: {c['button']}; color: {c['placeholder']}; border-color: transparent; }}"
@@ -972,7 +974,8 @@ def stylesheet(name: str = "dark") -> str:
         padding: 4px 8px; }}
     QToolBar QToolButton:hover {{ background: {c["button"]}; }}
     QToolBar QToolButton:pressed {{ background: {c["sel"]}; color: {c["sel_text"]}; }}
-    #ribbon QToolButton {{ font-size: 8.5pt; font-weight: 500; color: {c["text"]}; }}
+    #ribbon QToolButton {{ font-size: 8.5pt; font-weight: 600; color: {c["text"]}; }}
+    QToolBar#ribbon::separator {{ background: {c["border"]}; width: 1px; margin: 7px 6px; }}
 
     QLineEdit, QSpinBox, QComboBox {{
         background: {c["input"]}; border: 1px solid {c["border"]}; border-radius: 6px;
@@ -1060,7 +1063,7 @@ def stylesheet(name: str = "dark") -> str:
         border-top-left-radius: 6px; border-top-right-radius: 6px;
     }}
     QTabBar::tab:hover {{ background: {c["button"]}; color: {c["text"]}; }}
-    QTabBar::tab:selected {{ color: {c["accent_text"]}; border-bottom-color: {c["accent_text"]}; }}
+    QTabBar::tab:selected {{ color: {c["text"]}; border-bottom-color: {c["accent_text"]}; }}
     /* Primary workspace tabs read as folder tabs merged into the page; device
        and terminal tabs rely on the animated underline. */
     QTabWidget#mainTabs::pane {{ border: 0; background: {c["win"]}; }}
@@ -1070,8 +1073,8 @@ def stylesheet(name: str = "dark") -> str:
     QTabWidget#mainTabs {{ background: {c["chrome"]}; }}
     QFrame#animatedTabIndicator {{ background: {c["accent_text"]}; border: none; border-radius: 1px; }}
     QTabWidget#mainTabs QTabBar::tab {{
-        background: transparent; border: none; border-bottom: 3px solid transparent;
-        margin: 4px 1px 0 1px; padding: 7px 14px; color: {c["dim"]};
+        background: transparent; border: none; border-bottom: 2px solid transparent;
+        margin: 2px 1px 0 1px; padding: 4px 10px; color: {c["dim"]};
         border-top-left-radius: 8px; border-top-right-radius: 8px; {tab_sep_image}
     }}
     /* No hairline after the last header or on either side of the selected one. */
@@ -1079,19 +1082,19 @@ def stylesheet(name: str = "dark") -> str:
         background: transparent; }}
     QTabWidget#mainTabs QTabBar::tab:hover {{ background: {c["button"]}; color: {c["text"]}; }}
     QTabWidget#mainTabs QTabBar::tab:selected {{
-        background: {c["win"]}; color: {c["accent_text"]}; border-bottom-color: transparent;
+        background: {c["win"]}; color: {c["text"]}; border-bottom-color: transparent;
     }}
     QTabWidget#deviceTabs::pane {{ border: 0; background: {c["win"]}; }}
     QTabWidget#deviceTabs QTabBar {{ background: {c["win"]}; }}
     QTabWidget#deviceTabs QTabBar::tab {{
-        background: transparent; border: none; border-bottom: 3px solid transparent;
-        margin: 2px 1px 0 1px; padding: 7px 12px; color: {c["dim"]}; {tab_sep_image}
+        background: transparent; border: none; border-bottom: 2px solid transparent;
+        margin: 1px 1px 0 1px; padding: 5px 10px; color: {c["dim"]}; {tab_sep_image}
     }}
     QTabWidget#deviceTabs QTabBar::tab:last, QTabWidget#deviceTabs QTabBar::tab:next-selected {{
         background: transparent; }}
     QTabWidget#deviceTabs QTabBar::tab:hover {{ background: {c["button"]}; color: {c["text"]}; }}
     QTabWidget#deviceTabs QTabBar::tab:selected {{
-        background: transparent; color: {c["accent_text"]}; border-bottom-color: transparent;
+        background: transparent; color: {c["text"]}; border-bottom-color: transparent;
     }}
     /* The terminal's shell choices are a segmented control, not a second row of
        document tabs; its ::tab rules live with the rest of the shell below. */
@@ -1210,11 +1213,18 @@ def stylesheet(name: str = "dark") -> str:
     QLabel#cardTitle {{ color: {c["section_text"]}; font-size: 9pt; font-weight: 700; }}
     QFrame#videoWell {{ background: #000; border: 1px solid {c["border"]}; border-radius: 8px; }}
     QWidget#dialogFooter {{ background: {c["chrome"]}; border-top: 1px solid {c["border"]}; }}
-    QToolBar#ribbon {{ padding: 5px 10px; spacing: 6px; }}
+    QToolBar#ribbon {{ padding: 0 2px; spacing: 2px; border: none; background: transparent; }}
+    QWidget#topRow {{ background: {c["ribbon"]}; border-bottom: 1px solid {c["border"]}; }}
+    QWidget#topRow QMenuBar {{ background: transparent; padding: 0 2px; }}
+    QWidget#topRow QMenuBar::item {{ padding: 4px 8px; }}
+    QLabel#treeBranchTitle {{ color: {c["section_text"]}; font-size: 8pt; font-weight: 800;
+        padding: 0; letter-spacing: 1px; }}
+    QWidget#treeBranchHeader {{ background: transparent; }}
+    QWidget#tabCorner {{ background: transparent; }}
+    QPushButton[iconOnly="true"] {{ padding: 4px 6px; }}
     #ribbon QToolButton[role="ok"] {{ background: {c["accent"]}; color: {c["on_accent"]};
-        font-weight: 700; padding: 5px 12px; }}
+        font-weight: 700; padding: 3px 10px; }}
     #ribbon QToolButton[role="ok"]:hover {{ background: {c["accent_hover"]}; }}
-    QWidget#sidebarPanel QListWidget::item {{ padding: 6px 8px; }}
     QGroupBox#logPanel {{ background: {c["chrome"]}; border: none; border-radius: 0;
         margin-top: 0; padding: 0; }}
     QWidget#sidePanel, QFrame#mirrorView {{ background: {c["panel"]};
@@ -1255,8 +1265,15 @@ def stylesheet(name: str = "dark") -> str:
     QTabBar QToolButton:pressed, QTabWidget#mainTabs > QTabBar > QToolButton:pressed {{
         background: {c["sel"]}; border-radius: 6px; }}
     {scroll_arrow_rules}
-    QFrame#sidebarCard {{ background: {c["panel"]}; border: 1px solid {c["border"]};
-        border-radius: 8px; }}
+    QFrame#sidebarCard {{ background: transparent; border: none; }}
+    QToolButton#treeBranch {{ background: transparent; border: none; color: {c["section_text"]};
+        font-size: 8pt; font-weight: 800; padding: 3px 2px; text-align: left; }}
+    QToolButton#treeBranch:hover {{ color: {c["text"]}; }}
+    QWidget#sidebarPanel QListWidget::item {{ padding: 3px 4px; border-radius: 0; }}
+    QWidget#sidebarPanel QListWidget::item:selected {{ background: {c["sel"]};
+        color: {c["sel_text"]}; border-left: 3px solid {c["accent_text"]}; }}
+    QToolButton#railDevice {{ background: transparent; border: none; border-radius: 5px; padding: 2px; }}
+    QToolButton#railDevice:hover {{ background: {c["button_hover"]}; }}
     QFrame#sidebarCard QLabel#sidebarSection {{ padding: 0; color: {c["section_text"]};
         font-size: 8.5pt; }}
     QWidget#sidebarCardHeader {{ background: transparent; border: none;
@@ -1291,7 +1308,7 @@ def stylesheet(name: str = "dark") -> str:
     QToolButton#shellSwitch:hover {{ background: {c["button"]}; color: {c["text"]}; }}
     QToolButton#shellSwitch:checked {{ background: {c["raised"]}; color: {c["text"]};
         border: 1px solid {c["border"]}; }}
-    QToolBar#ribbon QToolButton {{ padding: 5px 9px; }}
+    QToolBar#ribbon QToolButton {{ padding: 2px 7px; }}
     /* The ribbon theme toggle is a split button: the icon switches light/dark,
        the arrow lists every theme. Other menu buttons hide their arrow. */
     QToolBar#ribbon QToolButton#themeToggle {{ padding-right: 18px; }}

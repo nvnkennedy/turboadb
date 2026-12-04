@@ -439,8 +439,9 @@ def test_a_scan_that_ends_after_a_newer_tracker_report_is_dropped(window):
 
 
 def _dots(win):
-    """The colour of each sidebar device row's status dot, as it is painted now."""
-    return [win.live_list.item(row).icon().pixmap(16, 16).toImage().pixelColor(8, 8).name()
+    """The colour of each sidebar device row's status dot, as it is painted now
+    (7.0.0: the dot in the lower right corner of the device's icon)."""
+    return [win.live_list.item(row).icon().pixmap(16, 16).toImage().pixelColor(13, 13).name()
             for row in range(win.live_list.count())]
 
 

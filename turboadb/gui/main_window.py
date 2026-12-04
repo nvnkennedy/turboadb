@@ -1,6 +1,11 @@
-"""Tabbed multi-device main window: ribbon toolbar, sidebar with saved targets +
-LIVE `adb devices` and a quick-connect filter, per-device tabs (Shell / Logcat /
-Files / Apps + Screen controls), and a color-coded log dock."""
+"""Tabbed multi-device main window (the 7.0.0 layout): one top row with the
+menus and the toolbar, a session tree on the left (connected devices, saved
+targets in folders, recent sessions) that folds to a slim rail while a device
+is open, per-device tabs (Terminal, Logcat, Files, Device Control, Apps, Phone…),
+a status bar and a colour-coded log dock.
+
+The part names a host program uses are those of 6.x: ``ribbon`` is the toolbar
+and ``sidebar`` the tree (``toolbar`` and ``tree`` name them too)."""
 
 from __future__ import annotations
 
@@ -12,7 +17,7 @@ import threading
 from PyQt5.QtCore import Qt, QPoint, QSize, QThread, pyqtSignal, QTimer
 from PyQt5.QtGui import QIcon, QKeySequence
 from PyQt5.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-                             QListWidget, QListWidgetItem,
+                             QListWidget, QListWidgetItem, QMenuBar,
                              QDockWidget, QLabel, QLineEdit, QMessageBox,
                              QToolBar, QAction, QShortcut, QToolButton,
                              QApplication, QMenu, QSizePolicy, QProgressDialog,
@@ -31,11 +36,91 @@ from .status_bar import StatusBar, StatusChip
 from .device_tab import DeviceTab
 from . import settings as settings_mod
 from .adb_path import gui_adb_path
-from .qtutil import (SECOND_LINE, make_two_line_delegate)
+from .qtutil import (BRANCH_OPEN, INDENT, SECOND_LINE, make_two_line_delegate)
 from .qtutil import (AnimatedTabWidget, FunctionThread, disconnect_signals,
                      park_thread, thread_running)
 
 _log = logging.getLogger("turboadb.gui")
+
+# ---- the session tree's rows ----
+# A folder row of Saved targets holds its folder's name here; a target row
+# the name of the folder it is in ("" for none).
+FOLDER_NAME = 0x0100 + 4  # Qt.UserRole + 4
+IN_FOLDER = 0x0100 + 5
+# How far a row sits in from its branch's header, per level.
+_TREE_INDENT = 14
+
+
+def _kind_key(session) -> str:
+    """What a device is known by in the device-kinds file: a USB device's
+    serial, a network one's host:port, a remote one's server:port/serial."""
+    session = session or {}
+    kind = session.get("type") or "usb"
+    if kind == "network":
+        return f"{session.get('host') or ''}:{session.get('port') or 5555}"
+    if kind == "remote":
+        return (f"{session.get('adb_host') or ''}:{session.get('adb_port') or 5037}/"
+                f"{session.get('serial') or ''}")
+    return str(session.get("serial") or "")
+
+
+def _serial_kind(serial) -> str:
+    return "emulator" if str(serial or "").startswith("emulator-") else "phone"
+
+
+def _kinds_path() -> str:
+    return user_path("device-kinds.json")
+
+
+def _known_kinds() -> dict:
+    """The kind of every device a tab has seen (head unit, tablet, TV…), by
+    :func:`_kind_key`: the tree shows it before the device is open again."""
+    import json
+
+    try:
+        with open(_kinds_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if v in icons.DEVICE_KINDS and v != "terminal"}
+
+
+def _remember_kind(key: str, kind: str) -> bool:
+    """Note that the device *key* is a *kind*; True when that is new."""
+    if not key or kind not in icons.DEVICE_KINDS or kind == "terminal":
+        return False
+    kinds = _known_kinds()
+    if kinds.get(key) == kind:
+        return False
+    kinds.pop(key, None)
+    kinds[key] = kind
+    while len(kinds) > 200:  # the oldest go first
+        kinds.pop(next(iter(kinds)))
+    try:
+        from .settings import _atomic_write_json
+
+        _atomic_write_json(_kinds_path(), kinds)
+    except Exception:
+        return False  # only a convenience for the tree's icons
+    return True
+
+
+def _when(stamp: float) -> str:
+    """"14:05", "yesterday" or "3 Dec" for a Recent row."""
+    import datetime
+
+    try:
+        then = datetime.datetime.fromtimestamp(float(stamp))
+    except (OverflowError, OSError, ValueError):
+        return ""
+    today = datetime.date.today()
+    if then.date() == today:
+        return then.strftime("%H:%M")
+    if then.date() == today - datetime.timedelta(days=1):
+        return "yesterday"
+    return f"{then.day} {then.strftime('%b')}"
 
 def _find_icon():
     """Locate icon.ico in both a normal install and the frozen one-file exe
@@ -942,13 +1027,21 @@ class MainWindow(QMainWindow):
         "☀": ("sun", "amber"), "🌙": ("moon", "blue"),
     }
 
+    def menuBar(self):  # noqa: N802 (Qt's name)
+        """The menu bar.  It shares the top row with the toolbar (see
+        :meth:`_build_ribbon`), so it is not QMainWindow's own."""
+        bar = getattr(self, "_menu_bar", None)
+        return bar if bar is not None else super().menuBar()
+
     def _build_menubar(self):
         def ico(glyph, colour=None):
             if glyph in self._MENU_ICONS:
                 return icons.icon(*self._MENU_ICONS[glyph])
             return theme.emoji_icon(glyph, colour)
 
-        mb = self.menuBar()
+        mb = QMenuBar()
+        mb.setObjectName("topMenu")
+        self._menu_bar = mb
 
         m_file = mb.addMenu("&File")
         m_file.addAction(ico("➕"), "New target…", self.new_session, "Ctrl+N")
@@ -1086,37 +1179,48 @@ class MainWindow(QMainWindow):
             "This app contains PyQt5 (GNU GPL v3) and Qt (GNU LGPL v3). "
             "<a href='https://github.com/NVNKENNEDY/turboadb/blob/main/turboadb/licenses/THIRD-PARTY-NOTICES.md'>Third-party notices</a>")
 
-    # ---- app bar: global actions only (device actions live in each device tab) ----
+    # ---- the toolbar (the ribbon before 7.0.0): global actions only ----
+    # (device actions live in each device tab)
     def _build_ribbon(self):
-        tb = QToolBar("TurboADB")
+        """The toolbar, beside the menus in one top row (MobaXterm-like, so
+        the pages get the room).  Its part name stays ``ribbon``
+        (``--hide ribbon``, ``set_ui(ribbon=...)``); ``toolbar`` names it too.
+        A host that hides only the menu bar keeps the toolbar, on the row
+        alone; hiding both hides the row."""
+        tb = _SlimToolBar("TurboADB")
         tb.setObjectName("ribbon")
         tb.setMovable(False)
         tb.setFloatable(False)
-        tb.setIconSize(QSize(20, 20))
-        tb.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        tb.setIconSize(QSize(16, 16))
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._ribbon = tb
-        self.addToolBar(tb)
+        self._toolbar = tb
+        # buttons that show their label while the window is wide enough
+        self._toolbar_labelled = []
 
-        def menu_button(text, tooltip, role=None, glyph=None, tone=None):
-            button = QToolButton()
-            button.setText(text)
-            button.setToolTip(tooltip)
-            if glyph:
-                button.setIcon(icons.icon(glyph, tone))
-                button.setIconSize(QSize(18, 18))
-                button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            else:
-                button.setToolButtonStyle(Qt.ToolButtonTextOnly)
-            button.setPopupMode(QToolButton.InstantPopup)
+        def button(text, tooltip, glyph, tone, slot=None, role=None):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tooltip)
+            b.setIcon(icons.icon(glyph, tone))
+            b.setIconSize(QSize(16, 16))
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             if role:
-                button.setProperty("role", role)
-            tb.addWidget(button)
-            return button
+                b.setProperty("role", role)
+            if slot is not None:
+                b.clicked.connect(lambda _checked=False: slot())
+            tb.addWidget(b)
+            self._toolbar_labelled.append(b)
+            return b
+
+        def menu_button(text, tooltip, glyph, tone, role=None):
+            b = button(text, tooltip, glyph, tone, role=role)
+            b.setPopupMode(QToolButton.InstantPopup)
+            return b
 
         # Connect: the unified Connect dialog (USB / Network / Remote PC) plus extras.
         dev_btn = menu_button(
-            "Connect ▾", "Connect to a device or save a target", role="ok",
-            glyph="plug", tone="on-accent",
+            "Connect ▾", "Connect to a device or save a target", "plug", "on-accent", role="ok",
         )
         dmenu = QMenu(dev_btn)
         dmenu.addAction("Connect to a device…", self.open_connect)
@@ -1128,11 +1232,21 @@ class MainWindow(QMainWindow):
         dmenu.addAction("Restart ADB server", self.restart_adb_server)
         dev_btn.setMenu(dmenu)
         self._dev_btn = dev_btn
+        button("New target", "Save a phone or head unit as a target (Ctrl+N)",
+               "plus-circle", "green", self.new_session)
+        tb.addSeparator()
+        button("Discover", "Discover Wi-Fi devices (Android 11+)", "wifi", "teal",
+               self.discover_wireless)
+        button("Pair", "Pair a device for wireless debugging (Android 11+)", "link", "purple",
+               self.pair_device)
+        tb.addSeparator()
+        button("Run on all", "Run a command on ALL devices", "run-all", "orange",
+               self.broadcast_command)
 
         srv_btn = menu_button(
             "ADB server ▾",
             "Start 'turboadb serve' on a remote machine, or share this PC's devices.",
-            glyph="server", tone="purple",
+            "server", "purple",
         )
         smenu = QMenu(srv_btn)
         smenu.addAction(theme.emoji_icon("📡"),
@@ -1153,7 +1267,7 @@ class MainWindow(QMainWindow):
         # Device sections (Terminal, Logcat, Files, …) are the device tab's own
         # tabs; repeating them here stacked a second navigation row on top.
         self.btn_upgrade = menu_button(
-            "Tools ▾", "Updates, tool downloads and utilities", glyph="wrench", tone="amber"
+            "Tools ▾", "Updates, tool downloads and utilities", "wrench", "amber"
         )
         m_upg = QMenu(self.btn_upgrade)
         m_upg.addAction(icons.icon("refresh", "green"), "Check for updates…", self.upgrade_tools_gui)
@@ -1178,6 +1292,9 @@ class MainWindow(QMainWindow):
             action.setToolTip(tooltip)
             action.triggered.connect(slot)
             tb.addAction(action)
+            widget = tb.widgetForAction(action)
+            if widget is not None:
+                widget.setToolButtonStyle(Qt.ToolButtonIconOnly)
             return action
 
         # utility icons on the right: theme toggle (glyph = theme you switch TO),
@@ -1187,9 +1304,45 @@ class MainWindow(QMainWindow):
         icon_action("settings", "text", "Settings", self.show_settings)
         icon_action("help", "blue", "Help and documentation", self._open_docs)
 
-    # ---- sidebar ----
+        # The top row: the menus, then the toolbar.
+        row = QWidget()
+        row.setObjectName("topRow")
+        row.setAttribute(Qt.WA_StyledBackground, True)
+        line = QHBoxLayout(row)
+        line.setContentsMargins(4, 1, 4, 1)
+        line.setSpacing(4)
+        line.addWidget(self.menuBar(), 0, Qt.AlignVCenter)
+        line.addWidget(tb, 1, Qt.AlignVCenter)
+        self._top_row = row
+        self.setMenuWidget(row)
+
+    def _sync_top_row(self) -> None:
+        """The top row shows while the menu bar or the toolbar does."""
+        row = getattr(self, "_top_row", None)
+        if row is None:
+            return
+        working = getattr(self, "_work_area_saved", None) is not None
+        row.setVisible(not working and (not self.menuBar().isHidden() or not self._ribbon.isHidden()))
+
+    # The toolbar's buttons drop their labels below this window width, so
+    # the row never cuts a button off.
+    _TOOLBAR_LABELS_MIN_WIDTH = 1180
+
+    def resizeEvent(self, event):  # noqa: N802 (Qt's name)
+        super().resizeEvent(event)
+        wide = self.width() >= self._TOOLBAR_LABELS_MIN_WIDTH
+        style = Qt.ToolButtonTextBesideIcon if wide else Qt.ToolButtonIconOnly
+        for b in getattr(self, "_toolbar_labelled", ()):
+            if b.toolButtonStyle() != style:
+                b.setToolButtonStyle(style)
+
+    # ---- the session tree (the sidebar; "sidebar" stays its part name) ----
     def _build_sidebar(self):
-        dock = QDockWidget("Devices", self)
+        """The session tree: Connected devices, Saved targets (in folders) and
+        Recent sessions, each a branch that opens and closes.  It folds to the
+        rail on the left edge while a device tab is open, unless it is pinned
+        open (see :meth:`_fold_tree_for_tab`)."""
+        dock = QDockWidget("Sessions", self)
         dock.setObjectName("sidebarDock")
         dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
         # A fixed navigation panel, not a floatable/closable tool window.
@@ -1199,30 +1352,36 @@ class MainWindow(QMainWindow):
         panel.setObjectName("sidebarPanel")
         panel.setMinimumWidth(240)
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(6)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(4)
 
         header = QHBoxLayout()
-        header.setSpacing(6)
-        title = QLabel("Devices")
-        title.setObjectName("sidebarTitle")
-        self._device_count = QLabel("0")
-        self._device_count.setObjectName("countBadge")
-        self._device_count.setToolTip("Devices currently attached")
+        header.setSpacing(2)
+        title = QLabel("SESSIONS")
+        title.setObjectName("sidebarSection")
         add = QToolButton()
         add.setObjectName("iconButton")
         add.setIcon(icons.icon("plus", "accent"))
         add.setToolTip("New target (Ctrl+N)")
         add.clicked.connect(self.new_session)
+        pin = QToolButton()
+        pin.setObjectName("iconButton")
+        pin.setCheckable(True)
+        pin.setIcon(icons.icon("pin", "accent"))
+        pin.setChecked(bool(settings_mod.get("tree_pinned", False)))
+        pin.setToolTip("Keep the tree open while a device is open (off: it folds to the "
+                       "rail on the left edge, and › or Ctrl+B brings it back)")
+        pin.toggled.connect(self._set_tree_pinned)
+        self._tree_pin = pin
         collapse = QToolButton()
         collapse.setObjectName("iconButton")
         collapse.setIcon(icons.icon("chevron-left", "dim"))
-        collapse.setToolTip("Hide the device list (Ctrl+B)")
+        collapse.setToolTip("Hide the tree (Ctrl+B)")
         collapse.clicked.connect(lambda: self._toggle_devices(False))
         header.addWidget(title)
-        header.addWidget(self._device_count)
         header.addStretch(1)
         header.addWidget(add)
+        header.addWidget(pin)
         header.addWidget(collapse)
         lay.addLayout(header)
         from PyQt5.QtWidgets import QShortcut
@@ -1232,38 +1391,29 @@ class MainWindow(QMainWindow):
         self.quick = QLineEdit()
         self.quick.setPlaceholderText("Search or quick connect…")
         self.quick.setToolTip("Filter saved targets; press Enter to open the first match")
+        self.quick.addAction(icons.icon("search", "dim"), QLineEdit.LeadingPosition)
         self.quick.textChanged.connect(self._filter_sessions)
         self.quick.returnPressed.connect(self._quick_enter)
         lay.addWidget(self.quick)
 
-        from PyQt5.QtWidgets import QFrame
-
-        def card(title, glyph, tone):
-            """A boxed sidebar section: an underlined icon + title header over its list."""
+        def branch(title, glyph, tone, badge=None):
+            """A branch of the tree: its header (a click opens or closes it)
+            over its list."""
+            from PyQt5.QtWidgets import QFrame
             frame = QFrame()
             frame.setObjectName("sidebarCard")
             box = QVBoxLayout(frame)
-            box.setContentsMargins(1, 1, 1, 6)
-            box.setSpacing(4)
-            header_row = QWidget()
-            header_row.setObjectName("sidebarCardHeader")
-            header_row.setAttribute(Qt.WA_StyledBackground, True)
-            head = QHBoxLayout(header_row)
-            head.setContentsMargins(10, 7, 10, 7)
-            head.setSpacing(8)
-            mark = QToolButton()
-            mark.setObjectName("iconButton")
-            mark.setIcon(icons.icon(glyph, tone))
-            mark.setIconSize(QSize(16, 16))
-            mark.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-            mark.setFocusPolicy(Qt.NoFocus)
-            head.addWidget(mark)
-            head.addWidget(_section(title))
-            head.addStretch(1)
-            box.addWidget(header_row)
-            return frame, box
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(0)
+            head = _BranchHeader(title, glyph, tone, badge)
+            box.addWidget(head)
+            return frame, box, head
 
-        self._live_card, live_box = card("Connected", "phone-link", "green")
+        self._device_count = QLabel("0")
+        self._device_count.setObjectName("countBadge")
+        self._device_count.setToolTip("Devices currently attached")
+        self._live_card, live_box, self._live_branch = branch(
+            "Connected", "phone-link", "green", self._device_count)
         self.live_list = QListWidget()
         self.live_list.setTextElideMode(Qt.ElideRight)
         self.live_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1281,13 +1431,18 @@ class MainWindow(QMainWindow):
         # itemDoubleClicked too opened the same device twice on one double-click.
         self.live_list.itemActivated.connect(self._open_live)
         live_box.addWidget(self.live_list)
+        self._live_branch.toggled.connect(self.live_list.setVisible)
         lay.addWidget(self._live_card)
-        lay.addSpacing(6)
 
-        self._saved_card, saved_box = card("Saved targets", "bookmark", "blue")
+        self._saved_count = QLabel("0")
+        self._saved_count.setObjectName("countBadge")
+        self._saved_count.setToolTip("Saved targets")
+        self._saved_card, saved_box, self._saved_branch = branch(
+            "Saved targets", "bookmark", "blue", self._saved_count)
         self.session_list = QListWidget()
         self.session_list.setItemDelegate(make_two_line_delegate(self.session_list))
-        self.session_list.itemDoubleClicked.connect(lambda _: self.open_selected())
+        self.session_list.itemDoubleClicked.connect(self._session_double_clicked)
+        self.session_list.itemClicked.connect(self._session_clicked)
         self.session_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.session_list.customContextMenuRequested.connect(self._session_menu)
         saved_box.addWidget(self.session_list, 1)
@@ -1296,11 +1451,43 @@ class MainWindow(QMainWindow):
         self._saved_empty.setWordWrap(True)
         self._saved_empty.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         saved_box.addWidget(self._saved_empty, 1)
+        self._saved_branch.toggled.connect(self._show_saved_branch)
         lay.addWidget(self._saved_card, 1)
+
+        self._recent_card, recent_box, self._recent_branch = branch("Recent", "clock", "purple")
+        self.recent_list = QListWidget()
+        self.recent_list.setItemDelegate(make_two_line_delegate(self.recent_list))
+        self.recent_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.recent_list.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.recent_list.itemActivated.connect(self._open_recent)
+        recent_box.addWidget(self.recent_list)
+        self._recent_branch.toggled.connect(self.recent_list.setVisible)
+        lay.addWidget(self._recent_card)
+        # takes the room the saved targets leave while their branch is closed
+        lay.addStretch(0)
+        self._tree_layout = lay
+        self._closed_folders = set()
 
         dock.setWidget(panel)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self._sidebar_dock = dock
+        self.refresh_recent()
+
+    def _show_saved_branch(self, shown: bool) -> None:
+        """Open or close the Saved targets branch: closed, it gives its room
+        to the branches below it."""
+        empty = not self.store.sessions
+        self.session_list.setVisible(shown and not empty)
+        self._saved_empty.setVisible(shown and empty)
+        self._tree_layout.setStretchFactor(self._saved_card, 1 if shown else 0)
+
+    def _set_tree_pinned(self, pinned: bool) -> None:
+        try:
+            settings_mod.update({"tree_pinned": bool(pinned)})
+        except (OSError, ValueError) as exc:
+            self._log(f"[WARNING] could not save the tree's pin: {exc}")
+        if pinned and getattr(self, "_sidebar_auto_hidden", False):
+            self._toggle_devices(True)
 
     # The server's state while a first launch downloads adb (see __init__).
     _ADB_AWAITS_DOWNLOAD = "waiting for the download of adb"
@@ -1389,7 +1576,8 @@ class MainWindow(QMainWindow):
         menu.popup(chip.mapToGlobal(chip.rect().topLeft()) - QPoint(0, menu.sizeHint().height()))
 
     def _build_center(self):
-        self.tabs = AnimatedTabWidget(transition_ms=0)
+        # The open device tab carries a stripe along its top in its device's colour.
+        self.tabs = AnimatedTabWidget(transition_ms=0, indicator_edge="top")
         self.tabs.setObjectName("mainTabs")
         # Paint the stylesheet background (the tab-bar colour) behind the whole
         # tab row, including the strip behind the "+" new-tab corner button.
@@ -1408,12 +1596,28 @@ class MainWindow(QMainWindow):
         tb = self.tabs.tabBar()
         tb.setContextMenuPolicy(Qt.CustomContextMenu)
         tb.customContextMenuRequested.connect(self._tab_context_menu)
+        corner = QWidget()
+        corner.setObjectName("tabCorner")
+        corner_row = QHBoxLayout(corner)
+        corner_row.setContentsMargins(0, 0, 4, 0)
+        corner_row.setSpacing(2)
         plus = QToolButton()
         plus.setObjectName("iconButton")
         plus.setIcon(icons.icon("plus", "accent"))
         plus.setToolTip("Open another device")
         plus.clicked.connect(self.new_session)
-        self.tabs.setCornerWidget(plus, Qt.TopRightCorner)
+        work = QToolButton()
+        work.setObjectName("iconButton")
+        work.setCheckable(True)
+        work.setIcon(icons.icon("maximize", "accent"))
+        work.setToolTip("Work area (F11): only the device tabs and their pages; "
+                        "press again or F11 to bring back the menus, toolbar, tree and status bar")
+        work.toggled.connect(self.toggle_work_area)
+        self._work_button = work
+        corner_row.addWidget(plus)
+        corner_row.addWidget(work)
+        self.tabs.setCornerWidget(corner, Qt.TopRightCorner)
+        QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.toggle_work_area())
         # central STACK: a MobaXterm-style welcome page when nothing is open,
         # the device tabs otherwise (so the app never shows a blank rectangle).
         from PyQt5.QtWidgets import QStackedWidget
@@ -1426,6 +1630,7 @@ class MainWindow(QMainWindow):
         # (by hand or while a device screen is showing), reopens the list.
         self._sidebar_handle = _EdgeHandle()
         self._sidebar_handle.clicked.connect(lambda: self._toggle_devices(True))
+        self._sidebar_handle.device_clicked.connect(self.open_live_device)
         self._sidebar_handle.hide()
         central = QWidget()
         central_row = QHBoxLayout(central)
@@ -1885,7 +2090,10 @@ class MainWindow(QMainWindow):
         if not devices:
             it = QListWidgetItem("No devices connected")
             it.setFlags(Qt.NoItemFlags)
+            it.setData(INDENT, _TREE_INDENT)
             self.live_list.addItem(it)
+            if getattr(self, "_sidebar_handle", None) is not None:
+                self._sidebar_handle.set_devices([])
             if self._seen_serials:
                 self._log("[INFO] All devices disconnected")
                 self._seen_serials = set()
@@ -1901,6 +2109,7 @@ class MainWindow(QMainWindow):
                     )
             self._seen_serials = current_serials
 
+        kinds = _known_kinds()
         for d in devices:
             # The name, and under it the serial and state (a line of its own,
             # so a narrow sidebar never cuts the serial off); the serial in
@@ -1909,10 +2118,17 @@ class MainWindow(QMainWindow):
             # here outlived a theme switch).
             it = QListWidgetItem(d.label or d.model or "device")
             it.setData(SECOND_LINE, f"{d.serial}  ·  {d.state}")
-            it.setIcon(icons.icon("dot", "ok" if d.is_online else "warn"))
+            it.setIcon(icons.device_icon(kinds.get(d.serial) or _serial_kind(d.serial),
+                                         "ok" if d.is_online else "warn"))
             it.setData(Qt.UserRole, d.serial)
+            it.setData(INDENT, _TREE_INDENT)
             it.setToolTip(f"{d.label or d.model or 'device'}\n{d.serial}\nState: {d.state}")
             self.live_list.addItem(it)
+        handle = getattr(self, "_sidebar_handle", None)
+        if handle is not None:
+            handle.set_devices([(d.serial, d.label or d.model or d.serial,
+                                 kinds.get(d.serial) or _serial_kind(d.serial),
+                                 "ok" if d.is_online else "warn") for d in devices])
         self._update_status()
 
     def _open_live(self, item):
@@ -1956,10 +2172,21 @@ class MainWindow(QMainWindow):
     }
 
     def refresh_sessions(self):
+        """List the saved targets: folders first (each opens and closes with a
+        click), then the targets in no folder."""
         self.session_list.clear()
+        closed = getattr(self, "_closed_folders", set())
+        kinds = _known_kinds()
+        folders, loose = {}, []
         for s in self.store.sessions:
+            folder = str(s.get("folder") or "").strip()
+            if folder:
+                folders.setdefault(folder, []).append(s)
+            else:
+                loose.append(s)
+
+        def add_target(s, folder):
             t = s.get("type") or "usb"
-            glyph, tone = self._TYPE_ICON.get(t, self._TYPE_ICON["usb"])
             tgt = _target_address(s)
             name = s.get("name") or tgt
             # The name, and under it where it points: the serial of a USB
@@ -1968,33 +2195,75 @@ class MainWindow(QMainWindow):
             it = QListWidgetItem(name)
             it.setData(SECOND_LINE, f"{tgt} (USB)" if t == "usb" else tgt)
             it.setToolTip(f"{name}\n{tgt}")
-            it.setIcon(icons.icon(glyph, tone))
+            kind = kinds.get(_kind_key(s))
+            if kind:
+                it.setIcon(icons.device_icon(kind))
+            else:
+                glyph, tone = self._TYPE_ICON.get(t, self._TYPE_ICON["usb"])
+                it.setIcon(icons.icon(glyph, tone))
             it.setData(Qt.UserRole, s.get("name"))
+            it.setData(IN_FOLDER, folder)
+            it.setData(INDENT, _TREE_INDENT * (2 if folder else 1))
             self.session_list.addItem(it)
+
+        for folder in sorted(folders, key=str.casefold):
+            head = QListWidgetItem(folder)
+            head.setIcon(icons.icon("folder", "amber"))
+            head.setData(FOLDER_NAME, folder)
+            head.setData(BRANCH_OPEN, folder not in closed)
+            head.setData(INDENT, _TREE_INDENT)
+            count = len(folders[folder])
+            head.setToolTip(f"{folder}: {count} target{'' if count == 1 else 's'}. "
+                            "Click to open or close it; right-click to rename or remove it.")
+            head.setFlags(Qt.ItemIsEnabled)
+            self.session_list.addItem(head)
+            for s in folders[folder]:
+                add_target(s, folder)
+        for s in loose:
+            add_target(s, "")
+        count = getattr(self, "_saved_count", None)
+        if count is not None:
+            count.setText(str(len(self.store.sessions)))
         if hasattr(self, "_saved_empty"):
             empty = not self.store.sessions
-            self.session_list.setVisible(not empty)
-            self._saved_empty.setVisible(empty)
+            branch = getattr(self, "_saved_branch", None)
+            shown = branch is None or branch.is_open()
+            self.session_list.setVisible(shown and not empty)
+            self._saved_empty.setVisible(shown and empty)
         self._filter_sessions(self.quick.text())
 
     def _fit_live_list(self):
         """Height = its rows (1 to 6), so the sidebar has no dead gap."""
         rows = self.live_list.count()
-        heights = [max(self.live_list.sizeHintForRow(i), 28) for i in range(min(rows, 6))]
-        content = sum(heights) if heights else 28
-        self.live_list.setFixedHeight(content + 2 * self.live_list.frameWidth() + 4)
+        heights = [max(self.live_list.sizeHintForRow(i), 24) for i in range(min(rows, 6))]
+        content = sum(heights) if heights else 24
+        self.live_list.setFixedHeight(content + 2 * self.live_list.frameWidth() + 2)
 
     def _filter_sessions(self, text):
+        """Show the targets *text* finds (by name or address), and every
+        target of an open folder while nothing is typed."""
         text = (text or "").lower()
+        closed = getattr(self, "_closed_folders", set())
+        heads, found = {}, set()
         for i in range(self.session_list.count()):
             it = self.session_list.item(i)
+            folder = it.data(FOLDER_NAME)
+            if folder is not None:
+                heads[folder] = it
+                continue
+            inside = it.data(IN_FOLDER) or ""
             shown = f"{it.text()}\n{it.data(SECOND_LINE) or ''}".lower()  # a serial finds it too
-            it.setHidden(bool(text) and text not in shown)
+            match = not text or text in shown
+            if match:
+                found.add(inside)
+            it.setHidden(not match or (not text and bool(inside) and inside in closed))
+        for folder, head in heads.items():
+            head.setHidden(bool(text) and folder not in found)
 
     def _quick_enter(self):
         for i in range(self.session_list.count()):
             it = self.session_list.item(i)
-            if not it.isHidden():
+            if not it.isHidden() and it.data(Qt.UserRole):
                 self.session_list.setCurrentItem(it)
                 self.open_selected()
                 return
@@ -2003,19 +2272,183 @@ class MainWindow(QMainWindow):
             # treat free text as a host[:port] network target
             self.new_session(prefill_host=host)
 
+    def _session_clicked(self, item) -> None:
+        """A click on a folder opens or closes it."""
+        folder = item.data(FOLDER_NAME) if item is not None else None
+        if folder is None:
+            return
+        closed = self._closed_folders
+        if folder in closed:
+            closed.discard(folder)
+        else:
+            closed.add(folder)
+        item.setData(BRANCH_OPEN, folder not in closed)
+        self._filter_sessions(self.quick.text())
+
+    def _session_double_clicked(self, item) -> None:
+        """A double-click opens a target; on a folder, the click already
+        opened or closed it."""
+        if item is not None and item.data(FOLDER_NAME) is None:
+            self.open_selected()
+
     def _session_menu(self, pos):
         menu = QMenu(self)
         menu.addAction(icons.icon("plus", "accent"), "New target…", self.new_session)
         item = self.session_list.itemAt(pos)
-        if item is not None:
+        folder = item.data(FOLDER_NAME) if item is not None else None
+        if folder is not None:
+            menu.addSeparator()
+            menu.addAction(icons.icon("rename", "blue"), "Rename folder…",
+                           lambda: self._rename_folder(folder))
+            menu.addAction(icons.icon("folder", "amber"), "Remove folder (keep its targets)",
+                           lambda: self._rename_folder(folder, ""))
+        elif item is not None:
             self.session_list.setCurrentItem(item)
             menu.addSeparator()
             menu.addAction(icons.icon("plug", "green"), "Open / Connect", self.open_selected)
             menu.addAction(icons.icon("edit", "blue"), "Edit…", self.edit_session)
             menu.addAction(icons.icon("copy", "blue"), "Duplicate", self._duplicate_session)
+            move = menu.addMenu(icons.icon("folder", "amber"), "Move to folder")
+            self._fill_move_menu(move, item.data(Qt.UserRole), item.data(IN_FOLDER) or "")
             menu.addSeparator()
             menu.addAction(icons.icon("trash", "danger"), "Delete", self.delete_session)
         menu.exec_(self.session_list.viewport().mapToGlobal(pos))
+
+    # ---- folders of saved targets ----
+    def _folders(self) -> list:
+        return sorted({str(s.get("folder") or "").strip() for s in self.store.sessions} - {""},
+                      key=str.casefold)
+
+    def _fill_move_menu(self, menu, name, current: str) -> None:
+        """Move to folder ▸ every folder, a new one, or out of its folder."""
+        for folder in self._folders():
+            action = menu.addAction(folder, lambda f=folder: self._move_to_folder(name, f))
+            action.setCheckable(True)
+            action.setChecked(folder == current)
+        if self._folders():
+            menu.addSeparator()
+        menu.addAction(icons.icon("folder-plus", "amber"), "New folder…",
+                       lambda: self._move_to_new_folder(name))
+        if current:
+            menu.addAction("Out of the folder", lambda: self._move_to_folder(name, ""))
+
+    def _move_to_new_folder(self, name) -> None:
+        folder, ok = QInputDialog.getText(self, "New folder", f"Folder for '{name}':")
+        folder = str(folder or "").strip()
+        if ok and folder:
+            self._move_to_folder(name, folder)
+
+    def _move_to_folder(self, name, folder: str) -> None:
+        try:
+            self.store.set_folder(name, folder)
+        except (OSError, ValueError) as exc:
+            self._targets_error(f"move '{name}'", exc)
+            return
+        self._closed_folders.discard(folder)
+        self.refresh_sessions()
+        self._log(f"[OK] '{name}' is now in {folder!r}" if folder
+                  else f"[OK] '{name}' is in no folder now")
+
+    def _rename_folder(self, folder: str, new: str = None) -> None:
+        """Rename *folder*, or (``new=""``) remove it and keep its targets."""
+        if new is None:
+            new, ok = QInputDialog.getText(self, "Rename folder", "New name:", text=folder)
+            new = str(new or "").strip()
+            if not ok or not new or new == folder:
+                return
+        try:
+            self.store.rename_folder(folder, new)
+        except (OSError, ValueError) as exc:
+            self._targets_error(f"change the folder '{folder}'", exc)
+            return
+        if folder in self._closed_folders:
+            self._closed_folders.discard(folder)
+            if new:
+                self._closed_folders.add(new)
+        self.refresh_sessions()
+        self._log(f"[OK] Folder '{folder}' renamed to '{new}'" if new
+                  else f"[OK] Folder '{folder}' removed; its targets are kept")
+
+    # ---- recent sessions (the tree's Recent branch) ----
+    _RECENT_MAX = 8
+
+    @staticmethod
+    def _recent_sessions_path() -> str:
+        return user_path("recent-sessions.json")
+
+    def _load_recent_sessions(self) -> list:
+        import json
+
+        from .sessions import normalize_session
+        try:
+            with open(self._recent_sessions_path(), "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return []
+        entries = []
+        for entry in data if isinstance(data, list) else []:
+            try:
+                session = normalize_session(entry["session"])
+                entries.append({"name": str(entry.get("name") or session["name"]),
+                                "session": session, "terminal": bool(entry.get("terminal")),
+                                "at": float(entry.get("at") or 0)})
+            except (KeyError, TypeError, ValueError):
+                continue
+        return entries[: self._RECENT_MAX]
+
+    def _remember_recent(self, session, name: str, terminal_only: bool) -> None:
+        """Put the session just opened at the top of Recent."""
+        import time
+
+        from .sessions import normalize_session
+        try:
+            session = normalize_session(dict(session, name=session.get("name") or name))
+        except (ValueError, TypeError):
+            return
+        key = (_kind_key(session), bool(terminal_only))
+        entries = [e for e in self._load_recent_sessions()
+                   if (_kind_key(e["session"]), e["terminal"]) != key]
+        entries.insert(0, {"name": name, "session": session, "terminal": bool(terminal_only),
+                           "at": time.time()})
+        try:
+            from .settings import _atomic_write_json
+
+            _atomic_write_json(self._recent_sessions_path(), entries[: self._RECENT_MAX])
+        except Exception:
+            pass  # Recent is a convenience; a read-only profile must not stop a tab
+        self.refresh_recent()
+
+    def refresh_recent(self) -> None:
+        recent = getattr(self, "recent_list", None)
+        if recent is None:
+            return
+        recent.clear()
+        kinds = _known_kinds()
+        entries = self._load_recent_sessions()
+        for entry in entries:
+            session = entry["session"]
+            label = entry["name"] + (" · Terminal" if entry["terminal"] else "")
+            it = QListWidgetItem(label)
+            it.setData(SECOND_LINE, f"{_target_address(session)}  ·  {_when(entry['at'])}")
+            kind = "terminal" if entry["terminal"] else (kinds.get(_kind_key(session)) or "phone")
+            it.setIcon(icons.device_icon(kind))
+            it.setData(Qt.UserRole, entry)
+            it.setData(INDENT, _TREE_INDENT)
+            it.setToolTip(f"{label}\n{_target_address(session)}\nDouble-click to open it again")
+            recent.addItem(it)
+        self._recent_card.setVisible(bool(entries))
+        rows = min(len(entries), 4)
+        height = sum(max(recent.sizeHintForRow(i), 24) for i in range(rows))
+        recent.setFixedHeight(height + 2 * recent.frameWidth() + 2)
+
+    def _open_recent(self, item) -> None:
+        entry = item.data(Qt.UserRole) if item is not None else None
+        if not isinstance(entry, dict):
+            return
+        if entry.get("terminal"):
+            self._add_device_tab(dict(entry["session"]), entry["name"], terminal_only=True)
+        else:
+            self._open_session(dict(entry["session"]), entry["name"])
 
     def _selected_name(self):
         it = self.session_list.currentItem()
@@ -2076,8 +2509,12 @@ class MainWindow(QMainWindow):
         if dlg.exec_() == dlg.Accepted:
             # result_session() carries previous_name, so a rename replaces the
             # old entry instead of leaving a copy behind.
+            changed = dlg.result_session()
+            folder = (self.store.get(name) or {}).get("folder")
+            if folder and "folder" not in changed:
+                changed["folder"] = folder  # the dialog does not show folders
             try:
-                self.store.save(dlg.result_session())
+                self.store.save(changed)
             except (OSError, ValueError) as exc:
                 self._targets_error(f"save the changes to '{name}'", exc)
                 return
@@ -2222,15 +2659,34 @@ class MainWindow(QMainWindow):
                 lambda title, ww=w: self._set_tab_title(ww, f"{title} · Terminal")
             )
             label = f"{name} · Terminal"
-            icon = icons.icon("terminal", "teal")
+            kind = "terminal"
         else:
             w.title_changed.connect(lambda title, ww=w: self._set_tab_title(ww, title))
             label = name
-            icon = icons.icon("smartphone", "green")
+            kind = _known_kinds().get(_kind_key(session)) or _serial_kind(session.get("serial"))
+        # The tab's icon: what the device is, with a dot for its state
+        # (amber until it has connected).
+        w._tab_kind, w._tab_state = kind, "warn"
+        for signal, slot in (("kind_changed", getattr(self, "_on_tab_kind", None)),
+                             ("state_changed", getattr(self, "_on_tab_state", None))):
+            sig = getattr(w, signal, None)
+            if sig is not None and slot is not None:
+                sig.connect(lambda value, ww=w, f=slot: f(ww, value))
         idx = self.tabs.addTab(w, label)
-        self.tabs.setTabIcon(idx, icon)
+        self.tabs.setTabIcon(idx, icons.device_icon(kind, "warn"))
+        tone = getattr(self.tabs, "set_tab_tone", None)
+        if tone is not None:
+            tone(w, icons.DEVICE_KINDS[kind][1])
         self.tabs.setCurrentIndex(idx)
         self._update_center()
+        for hook in ("_remember_recent", "_fold_tree_for_tab"):
+            method = getattr(self, hook, None)
+            if method is None:
+                continue
+            if hook == "_remember_recent":
+                method(session, name, terminal_only)
+            else:
+                method()
         self._log(
             f"Opening terminal session for '{name}'…"
             if terminal_only
@@ -2340,23 +2796,31 @@ class MainWindow(QMainWindow):
         """Which parts of the window show (see :meth:`set_ui_parts`)."""
         dock = getattr(self, "_sidebar_dock", None)
         log = getattr(self, "_log_dock", None)
-        return {
+        parts = {
             "menubar": not self.menuBar().isHidden(),
             "ribbon": not self._ribbon.isHidden(),
             "sidebar": dock is not None and not dock.isHidden(),
             "statusbar": not self.statusBar().isHidden(),
             "log": log is not None and not log.isHidden(),
         }
+        # the 7.0.0 names of the same parts
+        for alias, part in embedding.PART_ALIASES.items():
+            parts[alias] = parts[part]
+        return parts
 
     def set_ui_parts(self, **shown) -> dict:
-        """Show or hide parts of the window: ``menubar``, ``ribbon``,
-        ``sidebar``, ``statusbar`` and ``log``.  A program that holds
+        """Show or hide parts of the window: ``menubar``, ``ribbon`` (the
+        toolbar; also ``toolbar``), ``sidebar`` (the session tree; also
+        ``tree``), ``statusbar`` and ``log``.  A program that holds
         TurboADB in its own window may want the device pages alone
         (``--hide``, or the control API).  Returns :meth:`ui_parts`."""
         unknown = [part for part in shown if part not in embedding.HIDE_PARTS]
         if unknown:
             raise ValueError(f"no part called {', '.join(unknown)}: the parts are "
                              + ", ".join(embedding.HIDE_PARTS))
+        if getattr(self, "_work_area_saved", None) is not None:
+            self.toggle_work_area(False)  # the parts asked for, not the work area's
+        shown = {embedding.PART_ALIASES.get(part, part): visible for part, visible in shown.items()}
         for part, visible in shown.items():
             visible = bool(visible)
             if part == "menubar":
@@ -2369,6 +2833,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().setVisible(visible)
             elif part == "log" and getattr(self, "_log_dock", None) is not None:
                 self._log_dock.setVisible(visible)
+        self._sync_top_row()
         return self.ui_parts()
 
     def set_webcam_pages(self, shown: bool) -> None:
@@ -2408,15 +2873,49 @@ class MainWindow(QMainWindow):
     def _set_tab_title(self, widget, title):
         idx = self.tabs.indexOf(widget)
         if idx >= 0:
-            # emoji as the tab ICON + plain text, so the label never truncates
+            # the icon (kind and state) + plain text, so the label never truncates
             self.tabs.setTabText(idx, title)
-            self.tabs.setTabIcon(
-                idx,
-                icons.icon("terminal", "teal")
-                if getattr(widget, "_terminal_only", False)
-                else icons.icon("smartphone", "green"),
-            )
+            self._refresh_tab_icon(widget)
         self._update_status()
+
+    def _refresh_tab_icon(self, widget) -> None:
+        """The tab's icon: its device's kind with a dot for its state, and its
+        stripe in that kind's colour."""
+        idx = self.tabs.indexOf(widget)
+        if idx < 0:
+            return
+        if getattr(widget, "_terminal_only", False):
+            kind = "terminal"
+        else:
+            kind = getattr(widget, "_tab_kind", None) or "phone"
+        kind = kind if kind in icons.DEVICE_KINDS else "phone"
+        self.tabs.setTabIcon(idx, icons.device_icon(kind, getattr(widget, "_tab_state", None) or "warn"))
+        tone = getattr(self.tabs, "set_tab_tone", None)
+        if tone is not None:
+            tone(widget, icons.DEVICE_KINDS[kind][1])
+
+    def _on_tab_kind(self, widget, kind: str) -> None:
+        """A device tab learnt what its device is (head unit, tablet…): its
+        icon follows, and the tree remembers it for the next time."""
+        if kind not in icons.DEVICE_KINDS or getattr(widget, "_terminal_only", False):
+            return
+        widget._tab_kind = kind
+        self._refresh_tab_icon(widget)
+        session = getattr(widget, "session", None) or {}
+        keys = {_kind_key(session)}
+        serial = getattr(getattr(widget, "handler", None), "serial", None)
+        if serial:
+            keys.add(str(serial))
+        if any([_remember_kind(key, kind) for key in keys if key]):
+            self.refresh_sessions()
+            self.refresh_recent()
+            self._last_device_sigs = None  # the Connected rows' icons too
+            if self._live_devices:
+                self._on_devices(list(self._live_devices))
+
+    def _on_tab_state(self, widget, state: str) -> None:
+        widget._tab_state = state if state in icons.STATE_TONES else "warn"
+        self._refresh_tab_icon(widget)
 
     def _update_status(self):
         """Reflect the real connection state in the status bar (instead of always
@@ -3578,6 +4077,7 @@ class MainWindow(QMainWindow):
         if button is not None:
             button.setObjectName("themeToggle")
             button.setPopupMode(QToolButton.MenuButtonPopup)
+            button.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self._sync_theme_action()
 
     def _sync_theme_action(self):
@@ -3625,6 +4125,10 @@ class MainWindow(QMainWindow):
             delete_when_released(w)
         self._update_center()
         self._update_status()
+        if not self._device_tabs() and getattr(self, "_sidebar_auto_hidden", False):
+            self._sidebar_auto_hidden = False
+            if getattr(self, "_work_area_saved", None) is None:
+                self._set_sidebar_visible(True)
 
     def _close_current_tab(self):
         i = self.tabs.currentIndex()
@@ -3686,6 +4190,50 @@ class MainWindow(QMainWindow):
         self._sidebar_auto_hidden = False
         self._set_sidebar_visible(bool(show))
 
+    def _fold_tree_for_tab(self) -> None:
+        """A device tab opened: the tree folds to the rail so the page gets
+        the width, unless it is pinned open (its pin, or Settings)."""
+        dock = getattr(self, "_sidebar_dock", None)
+        if dock is None or dock.isHidden() or settings_mod.get("tree_pinned", False):
+            return
+        self._sidebar_auto_hidden = True
+        self._set_sidebar_visible(False)
+
+    def toggle_work_area(self, on=None) -> None:
+        """F11 / the ⛶ button: show only the device tabs and their pages (the
+        menus, toolbar, tree, rail, status bar and log go), or bring back what
+        showed before."""
+        saved = getattr(self, "_work_area_saved", None)
+        if on is None:
+            on = saved is None
+        on = bool(on)
+        if on and saved is None:
+            self._work_area_saved = {
+                "parts": self.ui_parts(),
+                "rail": not self._sidebar_handle.isHidden(),
+            }
+            for widget in (self._sidebar_dock, self._sidebar_handle, self.statusBar()):
+                widget.hide()
+            if getattr(self, "_log_dock", None) is not None:
+                self._log_dock.hide()
+            self._sync_top_row()
+        elif not on and saved is not None:
+            self._work_area_saved = None
+            parts = saved["parts"]
+            self.menuBar().setVisible(parts["menubar"])
+            self._ribbon.setVisible(parts["ribbon"])
+            self.statusBar().setVisible(parts["statusbar"])
+            if getattr(self, "_log_dock", None) is not None:
+                self._log_dock.setVisible(parts["log"])
+            self._sidebar_dock.setVisible(parts["sidebar"])
+            self._sidebar_handle.setVisible(not parts["sidebar"] and saved["rail"])
+            self._sync_top_row()
+        button = getattr(self, "_work_button", None)
+        if button is not None and button.isChecked() != on:
+            button.blockSignals(True)
+            button.setChecked(on)
+            button.blockSignals(False)
+
     def _on_screen_active(self, active: bool) -> None:
         """Give a showing device screen the room; restore the list afterwards."""
         dock = getattr(self, "_sidebar_dock", None)
@@ -3695,9 +4243,12 @@ class MainWindow(QMainWindow):
             if dock.isVisible():
                 self._sidebar_auto_hidden = True
                 self._set_sidebar_visible(False)
-        elif getattr(self, "_sidebar_auto_hidden", False):
+        elif getattr(self, "_sidebar_auto_hidden", False) and (
+                settings_mod.get("tree_pinned", False) or not self._device_tabs()):
+            # (unpinned, the tree stays folded while a device tab is open)
             self._sidebar_auto_hidden = False
-            self._set_sidebar_visible(True)
+            if getattr(self, "_work_area_saved", None) is None:
+                self._set_sidebar_visible(True)
 
     def _open_docs(self):
         import webbrowser
@@ -3784,11 +4335,33 @@ class MainWindow(QMainWindow):
             pass
 
 
+class _SlimToolBar(QToolBar):
+    """A toolbar without the frame a style keeps around its buttons (4-6 px
+    above and below): in the top row the buttons are the row's height."""
+
+    def _slim(self) -> None:
+        layout = self.layout()
+        if layout is not None and layout.contentsMargins().top() != 1:
+            layout.setContentsMargins(2, 1, 2, 1)
+
+    def changeEvent(self, event):  # noqa: N802 (Qt's name)
+        super().changeEvent(event)
+        if event.type() == event.StyleChange:
+            self._slim()
+
+    def showEvent(self, event):  # noqa: N802 (Qt's name)
+        self._slim()
+        super().showEvent(event)
+
+
 class _EdgeHandle(QWidget):
-    """The slim left-edge bar with a › arrow at its top that reopens the
-    hidden device list; a click anywhere on the bar works."""
+    """The rail: the slim left-edge bar shown while the tree is folded, with a
+    › at its top that brings the tree back (a click anywhere on the bar does
+    too), and under it each connected device's icon with its state; a click
+    on one opens that device's tab (or brings it up)."""
 
     clicked = pyqtSignal()
+    device_clicked = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3796,10 +4369,10 @@ class _EdgeHandle(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setFixedWidth(26)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Show the device list (Ctrl+B)")
+        self.setToolTip("Show the tree (Ctrl+B)")
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 8, 0, 8)
-        column.setSpacing(0)
+        column.setSpacing(6)
         arrow = QToolButton()
         arrow.setObjectName("sidebarHandleArrow")
         arrow.setIcon(icons.icon("chevron-right", "accent", width=2.6))
@@ -3808,12 +4381,88 @@ class _EdgeHandle(QWidget):
         arrow.setToolTip(self.toolTip())
         arrow.clicked.connect(self.clicked)
         column.addWidget(arrow, 0, Qt.AlignHCenter | Qt.AlignTop)
+        self._devices_column = QVBoxLayout()
+        self._devices_column.setSpacing(4)
+        column.addLayout(self._devices_column)
         column.addStretch(1)
         self.arrow = arrow
+        self._device_buttons = []
+
+    def set_devices(self, devices) -> None:
+        """*devices*: ``(serial, name, kind, state)`` of each connected device."""
+        for button in self._device_buttons:
+            button.deleteLater()
+        self._device_buttons = []
+        for serial, name, kind, state in list(devices)[:12]:
+            button = QToolButton()
+            button.setObjectName("railDevice")
+            button.setIcon(icons.device_icon(kind, state))
+            button.setIconSize(QSize(16, 16))
+            button.setFixedSize(22, 22)
+            button.setToolTip(f"{name}\n{serial}\nClick to open it")
+            button.clicked.connect(lambda _=False, s=serial: self.device_clicked.emit(s))
+            self._devices_column.addWidget(button, 0, Qt.AlignHCenter)
+            self._device_buttons.append(button)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.clicked.emit()
+        super().mousePressEvent(event)
+
+
+class _BranchHeader(QWidget):
+    """The header of a branch of the session tree: ▾ icon TITLE … count.
+    A click opens or closes the branch (``toggled(open)``)."""
+
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, title: str, glyph: str, tone: str, badge=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("treeBranchHeader")
+        self.setCursor(Qt.PointingHandCursor)
+        self._open = True
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 4, 2, 2)
+        row.setSpacing(5)
+        self._twisty = QToolButton()
+        self._twisty.setObjectName("treeBranch")
+        self._twisty.setIconSize(QSize(12, 12))
+        self._twisty.clicked.connect(lambda: self.set_open(not self._open))
+        row.addWidget(self._twisty)
+        mark = QToolButton()
+        mark.setObjectName("iconButton")
+        mark.setIcon(icons.icon(glyph, tone))
+        mark.setIconSize(QSize(16, 16))
+        mark.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        mark.setFocusPolicy(Qt.NoFocus)
+        mark.setProperty("flush", "true")
+        row.addWidget(mark)
+        label = _section(title)
+        label.setObjectName("treeBranchTitle")
+        row.addWidget(label)
+        row.addStretch(1)
+        if badge is not None:
+            row.addWidget(badge)
+        self.setToolTip(f"{title}: click to open or close")
+        self._sync()
+
+    def is_open(self) -> bool:
+        return self._open
+
+    def set_open(self, shown: bool) -> None:
+        shown = bool(shown)
+        if shown == self._open:
+            return
+        self._open = shown
+        self._sync()
+        self.toggled.emit(shown)
+
+    def _sync(self) -> None:
+        self._twisty.setIcon(icons.icon("chevron-down" if self._open else "chevron-right", "dim"))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.set_open(not self._open)
         super().mousePressEvent(event)
 
 

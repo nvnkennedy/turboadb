@@ -3,6 +3,75 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 7.0.0
+
+### Changed
+
+- **A new look, and more room for the pages**: TurboADB now works like a
+  MobaXterm-style session manager. Every feature, menu item, shortcut, page and
+  CLI command of 6.8.0 is still there, and a program that holds TurboADB keeps
+  working unchanged (see "For a program that holds TurboADB" below).
+- **One top row for the menus and the toolbar.** The ribbon is now a compact
+  toolbar beside File, View, Themes, Device, Tools and Help (30 px instead of
+  78 px). It keeps the ribbon's three menus (Connect ▾, ADB server ▾, Tools ▾)
+  and its right-hand buttons (light / dark, log, settings, help), and adds one-click
+  New target, Discover (Wi-Fi devices), Pair and Run on all, which stay in the
+  menus too. Below 1180 px of window width its buttons show their icons only.
+- **A session tree instead of the two sidebar boxes**: Connected, Saved targets
+  and Recent, each a branch that opens and closes. Search / quick connect, + and
+  « are at its top as before, the device rows keep the serial and state on a
+  second line, and the saved targets' right-click menu is the same.
+  - **Folders for saved targets** (new): right-click a target › Move to folder ›
+    New folder…, or an existing one; a click opens or closes a folder;
+    right-click a folder to rename or remove it (its targets stay). The folder is
+    the `folder` field of the target in `sessions.json`; older files load as
+    they are, and Export / Import keep it.
+  - **Recent** (new): the last eight devices and terminal sessions opened, with
+    when; a double-click opens one again.
+- **The tree folds to a 26 px rail while a device tab is open**, so the page
+  gets the window's width; the rail shows each connected device's icon and
+  state (a click opens it), and › or Ctrl+B brings the tree back. The pin in the
+  tree's header keeps it open instead (it then folds only while a device screen
+  shows, as before). Closing the last device tab brings a folded tree back.
+- **Device tabs show what the device is and its state**: a phone, head unit,
+  tablet, TV, emulator or terminal session icon (from `ro.build.characteristics`
+  and the serial) with a dot (green connected, amber connecting or waiting, red
+  failed), and the open tab has a stripe in the device's colour. The tree and
+  the rail remember a device's kind for the next time.
+- **Slimmer rows**: device tabs 32 px, the page row 32 px (each page underlined
+  in its own colour), the status bar 27 px. Screenshot, Reboot ▾ and More ▾ are
+  icon buttons beside Screen ▾, so every page fits the row (6.8.0 hid Phone and
+  IVI Displays behind scroll arrows on a 1366 px screen).
+- **Page toolbars on one row**: the Terminal's Copy, Paste, Save, Clear, Restart
+  shell and Restart ADB, Logcat's Crashes, Clear and Save, and Files' New folder,
+  New file, Open, Edit, Copy, Paste and Rename are icons with their name as tooltip
+  (and accessible name); Files' shortcut hint line is behind the ? in its folders
+  row.
+- On a 1366 × 768 screen a page now gets 1340 × 647 pixels instead of 1076 × 578.
+- **New icons**: one two-tone set, a soft wash of each icon's colour under its
+  outline; each page and device kind keeps one colour everywhere.
+
+### Added
+
+- **Work area (F11, or ⛶ beside the tabs)**: only the device tabs and their
+  pages; F11 or ⛶ again brings back what showed before.
+
+### For a program that holds TurboADB
+
+- Nothing to change. `turboadb.embed`, `turboadb.embed_qt`, the handshake, every
+  control API request and event, and the page names are those of 6.8.0.
+- The part names stay: `ribbon` hides the toolbar and `sidebar` the session tree.
+  `toolbar` and `tree` name the same parts (`--hide`, `POST /v1/ui`,
+  `set_ui(...)`), and `GET /v1/ui` reports both names.
+- With the menu bar hidden and the toolbar shown, the toolbar has the top row to
+  itself; with both hidden there is no top row.
+- The window's minimum size did not grow: Device Control still needs 720 × 348
+  of TurboADB's pixels (900 × 435 device pixels at 125 %); a `min_size` event
+  says so as before.
+- A host that leaves the tree shown sees it fold to the rail when a device tab
+  opens, as `set_ui(sidebar=False)` on `tab_opened` already did; `set_ui(sidebar=True)`
+  shows it again.
+
 ## 6.8.0
 
 ### Changed

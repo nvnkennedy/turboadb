@@ -56,8 +56,8 @@ class StatusChip(QWidget):
     text. A busy state (``busy=True``) makes the dot pulse."""
 
     clicked = pyqtSignal()
-    HEIGHT = 28   # the pill is 22 high, with room around it
-    MARGIN = 3
+    HEIGHT = 22   # the pill is 18 high, with room around it (7.0.0: a slimmer bar)
+    MARGIN = 2
 
     def __init__(self, text: str = "", tone: str = "idle", parent=None):
         super().__init__(parent)
