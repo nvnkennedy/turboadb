@@ -32,7 +32,7 @@ options, straight from the installed version.
 ## Getting started
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl
+pip install turboadb
 turboadb doctor                                   # are adb and scrcpy available?
 turboadb tools status                             # which adb / scrcpy run, and are they the newest?
 turboadb devices                                  # what's attached

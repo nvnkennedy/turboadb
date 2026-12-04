@@ -1,4 +1,4 @@
-"""7.0.0's layout in the window: one top row for the menus and the toolbar,
+"""7.x's layout in the window: the menu bar and the toolbar on rows of their own,
 the session tree (folders, Recent) that folds to the rail while a device tab
 is open, device tabs with their kind and state, the F11 work area, and the
 6.x part names a host program uses (``ribbon``, ``sidebar``) beside the new
@@ -109,24 +109,25 @@ def test_the_new_part_names_are_aliases_of_the_old_ones(window):
         window.set_ui_parts(taskbar=False)
 
 
-def test_the_top_row_holds_the_menus_and_the_toolbar(window):
-    row = window._top_row
-    assert window.menuWidget() is row
-    assert window.menuBar().parent() is row and window._ribbon.parent() is row
-    # a host that hides only the menu bar keeps the toolbar, on the row alone
+def test_the_menu_bar_and_the_toolbar_have_rows_of_their_own(window):
+    """7.1.0: a full menu bar, the toolbar on the row under it (7.0.0 put both
+    in one thin row)."""
+    assert window.menuWidget() is window.menuBar()
+    assert window.toolBarArea(window._ribbon) == Qt.TopToolBarArea
+    assert window.menuBar().height() >= 24
+    assert window._ribbon.height() <= 44
+    assert window._ribbon.geometry().top() >= window.menuBar().geometry().bottom()
+    # a host that hides only the menu bar keeps the toolbar
     window.set_ui_parts(menubar=False)
-    assert not row.isHidden() and not window._ribbon.isHidden()
-    window.set_ui_parts(ribbon=False)
-    assert row.isHidden()
-    window.set_ui_parts(menubar=True)
-    assert not row.isHidden()
+    assert window.menuBar().isHidden() and not window._ribbon.isHidden()
+    window.set_ui_parts(menubar=True, ribbon=False)
+    assert not window.menuBar().isHidden() and window._ribbon.isHidden()
     window.set_ui_parts(ribbon=True)
-    assert row.height() <= 40  # one slim row (6.8.0: 33 + 45 px)
 
 
 def test_the_toolbar_keeps_the_ribbons_menus_and_adds_one_click_actions(window):
     texts = [b.text() for b in window._toolbar_labelled]
-    assert texts[:2] == ["Connect ▾", "New target"]
+    assert texts[:2] == ["Connect ▾", "New target"]  # Connect starts the toolbar
     for name in ("Discover", "Pair", "Run on all", "ADB server ▾", "Tools ▾"):
         assert name in texts
     assert [a.text() for a in window._dev_btn.menu().actions() if a.text()][:2] == [
@@ -279,7 +280,8 @@ def test_the_work_area_hides_everything_but_the_tabs_and_brings_it_back(window, 
     window._add_device_tab({"name": "Pixel", "type": "usb", "serial": "S1"}, "Pixel")
     before = window.ui_parts()
     window.toggle_work_area()
-    assert window._top_row.isHidden() and window.statusBar().isHidden()
+    assert window.menuBar().isHidden() and window._ribbon.isHidden()
+    assert window.statusBar().isHidden()
     assert window._sidebar_dock.isHidden() and window._sidebar_handle.isHidden()
     assert window._work_button.isChecked()
     window.toggle_work_area()
@@ -291,4 +293,50 @@ def test_a_host_asking_for_parts_leaves_the_work_area(window, qapp):
     window.toggle_work_area(True)
     parts = window.set_ui_parts(statusbar=False)
     assert window._work_area_saved is None and parts["statusbar"] is False
-    assert not window._top_row.isHidden()
+    assert not window.menuBar().isHidden() and not window._ribbon.isHidden()
+
+
+def test_split_view_gives_device_control_the_width_it_needs(qapp):
+    """7.1.0: in a split, Device Control's pane gets the width its screen and
+    controls need when the pane beside it keeps 300 px; else it stays even."""
+    import types
+
+    from PyQt5.QtWidgets import QWidget
+    from turboadb.gui.device_tab import DeviceTab
+
+    tab = DeviceTab({"name": "mock", "serial": "123"})
+    try:
+        tab.resize(1300, 800)
+        tab.show()
+        qapp.processEvents()
+        pages = {key: QWidget() for key in ("shell", "logcat", "files", "controls")}
+        tab.handler = object()
+        tab._subtabs = dict(pages)
+        for key, label in (("shell", "Terminal"), ("logcat", "Logcat"), ("files", "Files"),
+                           ("controls", "Device Control")):
+            tab._add_subtab(pages[key], "", label)
+        tab._control_view = types.SimpleNamespace(needed_width=lambda: 760)
+        tab._activate_split(["shell", "controls"], Qt.Horizontal)
+        tab._even_split_sizes()
+        qapp.processEvents()
+        pane = tab._split_panes["controls"]
+        sizes = tab._split_root.sizes()
+        assert sizes[1] == 760 + 2 * pane.frameWidth() and sizes[0] >= tab.SPLIT_OTHER_MIN
+        # four panes: the row holding Device Control gives it the width too
+        tab._activate_split(["shell", "controls", "files", "logcat"])
+        tab._even_split_sizes()
+        qapp.processEvents()
+        top = tab._split_root.widget(0)
+        assert top.sizes()[1] == 760 + 2 * pane.frameWidth()
+        bottom = tab._split_root.widget(1).sizes()
+        assert abs(bottom[0] - bottom[1]) <= 8  # the other row stays even
+        # too narrow a window: the panes stay even (the controls fold instead)
+        tab._control_view = types.SimpleNamespace(needed_width=lambda: 1200)
+        tab._activate_split(["shell", "controls"], Qt.Horizontal)
+        tab._even_split_sizes()
+        qapp.processEvents()
+        even = tab._split_root.sizes()
+        assert abs(even[0] - even[1]) <= 8
+    finally:
+        tab.close_session()
+        tab.close()

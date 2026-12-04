@@ -4438,6 +4438,11 @@ class _ControlView(QWidget):
 
     Maximize view (the screen toolbar, Esc to restore) hides the controls so
     the screen card fills the tab; restoring brings back exactly what was shown.
+
+    Too narrow for the screen and the narrowest controls column side by side
+    (a split-view pane, a narrow host area), the controls fold by themselves
+    and come back once there is room; shown by hand meanwhile, the screen gets
+    smaller to make room for them.  Nothing is cut off (7.1.0).
     """
 
     SIDE_WIDTH = 360  # the controls' single-column width
@@ -4463,6 +4468,11 @@ class _ControlView(QWidget):
         self._maximized = False
         # Maximize view hides the controls until the user asks for them again
         self._max_hides_controls = False
+        # Too narrow for the screen and the controls: they fold (see _check_narrow)
+        self._narrow_hides_controls = False
+        # shown by hand while too narrow: the screen card's minimum gives way
+        self._narrow_forced = False
+        self._screen_min = None  # the screen card's own minimum width
 
         self.split = QSplitter(Qt.Horizontal)
         self.split.setHandleWidth(6)
@@ -4500,15 +4510,77 @@ class _ControlView(QWidget):
     # ---- showing and hiding the controls ----
     def controls_visible(self) -> bool:
         """Whether the controls panel is shown: the user's choice, unless
-        Maximize view hid the controls and the user hasn't asked for them since."""
-        return self._controls_wanted and not self._max_hides_controls
+        Maximize view hid the controls and the user hasn't asked for them since,
+        or the view is too narrow for them (see :meth:`_check_narrow`)."""
+        return (self._controls_wanted and not self._max_hides_controls
+                and not self._narrow_hides_controls)
 
     def set_controls_visible(self, visible) -> None:
         """The user's Show / Hide controls choice. It works while maximized too
-        (the view stays maximized) and is what Restore view keeps."""
+        (the view stays maximized) and is what Restore view keeps.  Shown while
+        the view is too narrow, the screen makes room for the controls."""
         self._controls_wanted = bool(visible)
         self._max_hides_controls = False
+        self._narrow_hides_controls = False
+        need = self.needed_width()
+        self._set_narrow_forced(bool(visible) and bool(need) and self.width() < need)
         self._sync_controls()
+
+    # ---- room for the screen and the controls side by side ----
+    def _screen_min_width(self) -> int:
+        if self._screen_min is None:
+            self._screen_min = self.screen_card.minimumWidth()
+        return self._screen_min
+
+    def _narrowest_controls(self) -> int:
+        """The controls card's narrowest width (one column), 0 while unknown."""
+        if self.controls is None:
+            return 0
+        try:
+            options = self._controls_options()
+        except Exception:  # (a controls page that cannot measure itself yet)
+            return 0
+        return min((option[1] for option in options), default=0)
+
+    def needed_width(self) -> int:
+        """The width this view needs for its screen and its narrowest controls
+        column side by side, margins included (0 while it cannot tell)."""
+        narrowest = self._narrowest_controls()
+        if not narrowest:
+            return 0
+        margins = self.layout().contentsMargins()
+        return (self._screen_min_width() + narrowest + self.split.handleWidth()
+                + margins.left() + margins.right())
+
+    def _set_narrow_forced(self, forced: bool) -> None:
+        """Let the screen card get narrower than its minimum while the user
+        shows the controls in a view too narrow for both (or stop that)."""
+        if forced:
+            margins = self.layout().contentsMargins()
+            room = (self.width() - margins.left() - margins.right()
+                    - self.split.handleWidth() - self._narrowest_controls())
+            self.screen_card.setMinimumWidth(max(160, min(self._screen_min_width(), room)))
+        elif self._narrow_forced:
+            self.screen_card.setMinimumWidth(self._screen_min_width())
+        self._narrow_forced = bool(forced)
+
+    def _check_narrow(self) -> None:
+        """Fold the controls while the view is too narrow for the screen and the
+        controls side by side, and bring them back once it is wide enough."""
+        need = self.needed_width()
+        if not need or self.mode == "below" or self.width() < 50:
+            return
+        if self.width() < need:
+            if (self._controls_wanted and not self._narrow_hides_controls
+                    and not self._narrow_forced and not self._max_hides_controls):
+                self._narrow_hides_controls = True
+                self._sync_controls()
+            elif self._narrow_forced:
+                self._set_narrow_forced(True)  # (the room changed)
+        elif self._narrow_hides_controls or self._narrow_forced:
+            self._narrow_hides_controls = False
+            self._set_narrow_forced(False)
+            self._sync_controls()
 
     def set_maximized(self, on) -> None:
         """Maximize view: the screen card fills the tab; off shows the
@@ -4519,6 +4591,8 @@ class _ControlView(QWidget):
         self._maximized = on
         self._max_hides_controls = on
         self._sync_controls()
+        if not on:
+            self._check_narrow()  # restored into a pane too narrow for both
 
     def _sync_controls(self) -> None:
         shown = self.controls_visible()
@@ -4544,6 +4618,7 @@ class _ControlView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._check_narrow()
         self.schedule_layout()
 
     def _on_splitter_moved(self, *_args):
@@ -6335,6 +6410,34 @@ class DeviceTab(QWidget):
                     even(child)
 
         even(root)
+        self._give_device_control_room()
+
+    # what the pane beside Device Control keeps at least when it gives way
+    SPLIT_OTHER_MIN = 300
+
+    def _give_device_control_room(self) -> None:
+        """Split view: Device Control's pane gets the width its screen and its
+        controls need side by side, when the pane beside it keeps
+        SPLIT_OTHER_MIN; otherwise its controls fold (see _ControlView)."""
+        pane = (getattr(self, "_split_panes", None) or {}).get("controls")
+        view = getattr(self, "_control_view", None)
+        if pane is None or view is None or not hasattr(view, "needed_width"):
+            return
+        splitter = pane.parentWidget()
+        if (not isinstance(splitter, QSplitter) or splitter.orientation() != Qt.Horizontal
+                or splitter.count() != 2):
+            return
+        need = view.needed_width()
+        if not need:
+            return
+        need += 2 * pane.frameWidth()
+        index = splitter.indexOf(pane)
+        sizes = splitter.sizes()
+        available = sum(sizes)
+        if sizes[index] >= need or available - need < self.SPLIT_OTHER_MIN:
+            return
+        sizes[index], sizes[1 - index] = need, available - need
+        splitter.setSizes(sizes)
 
     def _activate_split(self, keys, orientation=None):
         """Move selected persistent pages into a two-pane or four-pane layout."""

@@ -3,14 +3,47 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 7.1.0
+
+### Changed
+
+- **The menu bar has its own row again, with the toolbar under it.** 7.0.0 put
+  the menus and the toolbar in one thin row; now the menu bar has its normal
+  height and the toolbar sits on a row of its own, starting with Connect ▾ as
+  the ribbon did. Everything else of 7.0.0's layout stays. On a 1366 × 768
+  screen a page gets 1340 × 607 pixels (6.8.0: 1076 × 578).
+- **TurboADB is installed from PyPI**: `pip install turboadb`, or
+  `pip install "turboadb[gui]"` for the GUI's Python code. The README (which is
+  also the PyPI page), the package's README, the website and the CLI reference
+  say so; 7.0.0's said it was not on PyPI. Each GitHub Release keeps the same
+  wheel and the Windows app.
+- The README's version notes are short again.
+
+### Fixed
+
+- **Device Control in split view** (More ⋯ › Split view): its controls column
+  was cut off at the pane's right edge when the pane was narrower than the
+  screen and the controls need (a half of a 1366 px window). Its pane now gets
+  that width, and the pane beside it gives way while it keeps 300 px. Where
+  there is no such room (a narrow window or host area, or a pane dragged
+  narrow) the controls fold and the screen gets the pane; the sliders button
+  shows them again by making the screen smaller, so nothing is cut off.
+
+### For a program that holds TurboADB
+
+- Nothing changes: the parts, their names (`ribbon` / `toolbar`, `sidebar` /
+  `tree`), the control API and its events are those of 7.0.0. With the menu bar
+  hidden the toolbar keeps its row, as in 6.x. The minimum size did not grow.
+
 ## 7.0.0
 
 ### Changed
 
 - **A new look, and more room for the pages**: TurboADB now works like a
-  MobaXterm-style session manager. Every feature, menu item, shortcut, page and
-  CLI command of 6.8.0 is still there, and a program that holds TurboADB keeps
-  working unchanged (see "For a program that holds TurboADB" below).
+  session manager with a tree of sessions and tabs. Every feature, menu item,
+  shortcut, page and CLI command of 6.8.0 is still there, and a program that
+  holds TurboADB keeps working unchanged (see "For a program that holds
+  TurboADB" below).
 - **One top row for the menus and the toolbar.** The ribbon is now a compact
   toolbar beside File, View, Themes, Device, Tools and Help (30 px instead of
   78 px). It keeps the ribbon's three menus (Connect ▾, ADB server ▾, Tools ▾)
@@ -2093,7 +2126,7 @@ Hardening pass before a proper release.
   tool from the start, with nothing flashing on screen first. (This reuses the
   same off-screen trick already used for clean screen recording.)
 - **A proper welcome screen.** Instead of a blank rectangle when no device is
-  open, the central area now shows a MobaXterm-style start page: the TurboADB
+  open, the central area now shows a start page: the TurboADB
   banner, quick-start tiles (New target · Open selected · Host webcam · Get /
   update tools), a few getting-started hints, and a live footer that reflects
   how many devices are connected. It appears whenever the last tab is closed and
@@ -2221,7 +2254,7 @@ Two fixes from your logs.
 
 ## 1.1.6
 
-- **A MobaXterm-style welcome header on every shell.** Opening a device's Shell
+- **A welcome header on every shell.** Opening a device's Shell
   tab now greets you with a tidy coloured banner — the device model,
   Android version + SDK, ABI, serial and how you're connected (USB / network /
   remote adb server), plus a one-line reminder of the terminal shortcuts (↑/↓

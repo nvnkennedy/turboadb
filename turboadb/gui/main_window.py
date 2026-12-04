@@ -1,5 +1,5 @@
-"""Tabbed multi-device main window (the 7.0.0 layout): one top row with the
-menus and the toolbar, a session tree on the left (connected devices, saved
+"""Tabbed multi-device main window (the 7.x layout): the menu bar, the toolbar
+on a row of its own, a session tree on the left (connected devices, saved
 targets in folders, recent sessions) that folds to a slim rail while a device
 is open, per-device tabs (Terminal, Logcat, Files, Device Control, Apps, Phone…),
 a status bar and a colour-coded log dock.
@@ -1028,8 +1028,7 @@ class MainWindow(QMainWindow):
     }
 
     def menuBar(self):  # noqa: N802 (Qt's name)
-        """The menu bar.  It shares the top row with the toolbar (see
-        :meth:`_build_ribbon`), so it is not QMainWindow's own."""
+        """The menu bar (the one :meth:`_build_menubar` made)."""
         bar = getattr(self, "_menu_bar", None)
         return bar if bar is not None else super().menuBar()
 
@@ -1042,6 +1041,7 @@ class MainWindow(QMainWindow):
         mb = QMenuBar()
         mb.setObjectName("topMenu")
         self._menu_bar = mb
+        self.setMenuBar(mb)
 
         m_file = mb.addMenu("&File")
         m_file.addAction(ico("➕"), "New target…", self.new_session, "Ctrl+N")
@@ -1182,16 +1182,14 @@ class MainWindow(QMainWindow):
     # ---- the toolbar (the ribbon before 7.0.0): global actions only ----
     # (device actions live in each device tab)
     def _build_ribbon(self):
-        """The toolbar, beside the menus in one top row (MobaXterm-like, so
-        the pages get the room).  Its part name stays ``ribbon``
-        (``--hide ribbon``, ``set_ui(ribbon=...)``); ``toolbar`` names it too.
-        A host that hides only the menu bar keeps the toolbar, on the row
-        alone; hiding both hides the row."""
+        """The toolbar, on its own row under the menu bar (7.1.0; 7.0.0 put
+        both in one row).  Its part name stays ``ribbon`` (``--hide ribbon``,
+        ``set_ui(ribbon=...)``); ``toolbar`` names it too."""
         tb = _SlimToolBar("TurboADB")
         tb.setObjectName("ribbon")
         tb.setMovable(False)
         tb.setFloatable(False)
-        tb.setIconSize(QSize(16, 16))
+        tb.setIconSize(QSize(18, 18))
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self._ribbon = tb
         self._toolbar = tb
@@ -1203,7 +1201,7 @@ class MainWindow(QMainWindow):
             b.setText(text)
             b.setToolTip(tooltip)
             b.setIcon(icons.icon(glyph, tone))
-            b.setIconSize(QSize(16, 16))
+            b.setIconSize(QSize(18, 18))
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             if role:
                 b.setProperty("role", role)
@@ -1304,25 +1302,7 @@ class MainWindow(QMainWindow):
         icon_action("settings", "text", "Settings", self.show_settings)
         icon_action("help", "blue", "Help and documentation", self._open_docs)
 
-        # The top row: the menus, then the toolbar.
-        row = QWidget()
-        row.setObjectName("topRow")
-        row.setAttribute(Qt.WA_StyledBackground, True)
-        line = QHBoxLayout(row)
-        line.setContentsMargins(4, 1, 4, 1)
-        line.setSpacing(4)
-        line.addWidget(self.menuBar(), 0, Qt.AlignVCenter)
-        line.addWidget(tb, 1, Qt.AlignVCenter)
-        self._top_row = row
-        self.setMenuWidget(row)
-
-    def _sync_top_row(self) -> None:
-        """The top row shows while the menu bar or the toolbar does."""
-        row = getattr(self, "_top_row", None)
-        if row is None:
-            return
-        working = getattr(self, "_work_area_saved", None) is not None
-        row.setVisible(not working and (not self.menuBar().isHidden() or not self._ribbon.isHidden()))
+        self.addToolBar(tb)
 
     # The toolbar's buttons drop their labels below this window width, so
     # the row never cuts a button off.
@@ -1618,7 +1598,7 @@ class MainWindow(QMainWindow):
         corner_row.addWidget(work)
         self.tabs.setCornerWidget(corner, Qt.TopRightCorner)
         QShortcut(QKeySequence(Qt.Key_F11), self, activated=lambda: self.toggle_work_area())
-        # central STACK: a MobaXterm-style welcome page when nothing is open,
+        # central STACK: a welcome page when nothing is open,
         # the device tabs otherwise (so the app never shows a blank rectangle).
         from PyQt5.QtWidgets import QStackedWidget
         from .welcome import WelcomeScreen
@@ -2833,7 +2813,6 @@ class MainWindow(QMainWindow):
                 self.statusBar().setVisible(visible)
             elif part == "log" and getattr(self, "_log_dock", None) is not None:
                 self._log_dock.setVisible(visible)
-        self._sync_top_row()
         return self.ui_parts()
 
     def set_webcam_pages(self, shown: bool) -> None:
@@ -4212,11 +4191,11 @@ class MainWindow(QMainWindow):
                 "parts": self.ui_parts(),
                 "rail": not self._sidebar_handle.isHidden(),
             }
-            for widget in (self._sidebar_dock, self._sidebar_handle, self.statusBar()):
+            for widget in (self.menuBar(), self._ribbon, self._sidebar_dock,
+                           self._sidebar_handle, self.statusBar()):
                 widget.hide()
             if getattr(self, "_log_dock", None) is not None:
                 self._log_dock.hide()
-            self._sync_top_row()
         elif not on and saved is not None:
             self._work_area_saved = None
             parts = saved["parts"]
@@ -4227,7 +4206,6 @@ class MainWindow(QMainWindow):
                 self._log_dock.setVisible(parts["log"])
             self._sidebar_dock.setVisible(parts["sidebar"])
             self._sidebar_handle.setVisible(not parts["sidebar"] and saved["rail"])
-            self._sync_top_row()
         button = getattr(self, "_work_button", None)
         if button is not None and button.isChecked() != on:
             button.blockSignals(True)
@@ -4336,13 +4314,14 @@ class MainWindow(QMainWindow):
 
 
 class _SlimToolBar(QToolBar):
-    """A toolbar without the frame a style keeps around its buttons (4-6 px
-    above and below): in the top row the buttons are the row's height."""
+    """A toolbar with an even, slim frame around its buttons (a style keeps
+    4-6 px, more on one side than the other): its row is the buttons' height
+    and a little."""
 
     def _slim(self) -> None:
         layout = self.layout()
-        if layout is not None and layout.contentsMargins().top() != 1:
-            layout.setContentsMargins(2, 1, 2, 1)
+        if layout is not None and layout.contentsMargins().top() != 5:
+            layout.setContentsMargins(6, 5, 6, 5)
 
     def changeEvent(self, event):  # noqa: N802 (Qt's name)
         super().changeEvent(event)

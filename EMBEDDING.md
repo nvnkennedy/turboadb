@@ -33,7 +33,7 @@ HTTP on `127.0.0.1`, protected by a token.
    variable `TURBOADB_API_TOKEN` (so the token never appears on a command line):
 
    ```text
-   TurboADB-7.0.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
+   TurboADB-7.1.0-win64.exe --embed-into <HWND> --api-port 0 --handshake-file <file>
    ```
 
    With TurboADB installed in a Python (`pip install "turboadb[gui]"`), start
@@ -51,7 +51,7 @@ HTTP on `127.0.0.1`, protected by a token.
 
    ```json
    {"api": "http://127.0.0.1:52817/v1", "port": 52817, "token": "…", "pid": 18320,
-    "version": "7.0.0", "api_version": 1, "window": 3540230, "embedded": true}
+    "version": "7.1.0", "api_version": 1, "window": 3540230, "embedded": true}
    ```
 
    If it cannot start, the file says why instead: `{"error": "there is no window 5 to go into", "pid": 18320}`.
@@ -109,7 +109,7 @@ TurboADB's minimum jumps for a moment as it starts.
 
 TurboADB itself runs on PyQt5. In a PySide6 or PyQt6 program whose Python has no
 PyQt5, point the widget at the standalone app:
-`TurboADBWidget(exe=r"C:\Tools\TurboADB-7.0.0-win64.exe")`.
+`TurboADBWidget(exe=r"C:\Tools\TurboADB-7.1.0-win64.exe")`.
 
 [`examples/embed_in_qt.py`](examples/embed_in_qt.py) is a complete program with its
 own toolbar above an embedded TurboADB: `python examples/embed_in_qt.py`, or add
@@ -171,7 +171,7 @@ Shown += async (_, _) =>
 {
     var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     var handshake = Path.Combine(Path.GetTempPath(), $"tadb-{Guid.NewGuid()}.json");
-    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-7.0.0-win64.exe",
+    var start = new ProcessStartInfo(@"C:\Tools\TurboADB-7.1.0-win64.exe",
         $"--embed-into {area.Handle} --api-port 0 --handshake-file \"{handshake}\" --hide menubar")
         { UseShellExecute = false };
     start.Environment["TURBOADB_API_TOKEN"] = token;
@@ -223,7 +223,7 @@ Create a child window as the area, and start TurboADB with its handle:
 HWND area = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | WS_VISIBLE,
                             0, 40, width, height - 40, hMainWnd, nullptr, hInst, nullptr);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", token.c_str());
-std::wstring cmd = L"\"C:\\Tools\\TurboADB-7.0.0-win64.exe\" --embed-into "
+std::wstring cmd = L"\"C:\\Tools\\TurboADB-7.1.0-win64.exe\" --embed-into "
     + std::to_wstring((UINT_PTR)area) + L" --api-port 0 --handshake-file \"" + handshake + L"\"";
 CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi);
 SetEnvironmentVariableW(L"TURBOADB_API_TOKEN", nullptr);
@@ -397,16 +397,14 @@ uses the same adb and scrcpy as TurboADB's window, and the same updates:
 
   See [`turboadb audio`](CLI.md#turboadb-audio) for every option, event and exit code.
 
-## TurboADB 7.0.0's layout inside your program
+## TurboADB 7's layout inside your program
 
-7.0.0 redesigned TurboADB's window (MobaXterm style). A program that holds it
-needs no change:
+7.0.0 redesigned TurboADB's window. A program that holds it needs no change:
 
-- **The parts keep their names.** `ribbon` is now the toolbar, which shares the
-  top row with the menus, and `sidebar` the session tree (connected devices,
-  saved targets in folders, recent sessions). `toolbar` and `tree` name the same
-  parts. With the menu bar hidden and the toolbar shown, the toolbar has the top
-  row to itself; with both hidden there is no top row.
+- **The parts keep their names.** `ribbon` is now the toolbar, on its own row
+  under the menu bar (since 7.1.0), and `sidebar` the session tree (connected
+  devices, saved targets in folders, recent sessions). `toolbar` and `tree` name
+  the same parts.
 - **The tree folds to a 26 px rail when a device tab opens**, as a host's
   `set_ui(sidebar=False)` on `tab_opened` already did; the rail is as wide as
   6.8.0's handle and shows the connected devices' icons. `set_ui(sidebar=True)`

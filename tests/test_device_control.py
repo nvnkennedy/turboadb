@@ -625,6 +625,50 @@ def test_device_control_lays_out_the_screen_and_controls_side_by_side(qapp, widt
         _close_view(tab, view)
 
 
+def test_a_view_too_narrow_for_screen_and_controls_folds_the_controls(qapp):
+    """A split-view pane (or a narrow host area) narrower than the screen and
+    the narrowest controls column: the controls fold instead of being cut off,
+    and come back once there is room (7.1.0)."""
+    tab, view = _control_view(qapp, 1346, 600)
+    toggle = tab._device_controls_toggle
+    try:
+        assert view.controls_visible() and not view.controls_card.isHidden()
+        need = view.needed_width()
+        assert 500 < need < 900
+        view.resize(need - 60, 600)
+        _settle(qapp, view)
+        assert view.controls_card.isHidden() and not view.controls_visible()
+        assert not toggle.isChecked() and toggle.text() == "Show controls"
+        view.resize(1346, 600)
+        _settle(qapp, view)
+        assert not view.controls_card.isHidden() and toggle.isChecked()
+    finally:
+        _close_view(tab, view)
+
+
+def test_controls_shown_by_hand_in_a_narrow_view_are_not_cut_off(qapp):
+    tab, view = _control_view(qapp, 1346, 600)
+    toggle = tab._device_controls_toggle
+    try:
+        own_min = view.screen_card.minimumWidth()
+        need = view.needed_width()
+        view.resize(need - 60, 600)
+        _settle(qapp, view)
+        toggle.click()  # Show controls, although the view is narrow
+        _settle(qapp, view)
+        assert view.controls_visible() and not view.controls_card.isHidden()
+        screen, side = view.screen_card.geometry(), view.controls_card.geometry()
+        assert screen.right() < side.left()  # side by side, no overlap
+        assert side.right() <= view.split.width()  # and not cut off on the right
+        assert view.screen_card.minimumWidth() < own_min  # the screen made the room
+        view.resize(1346, 600)
+        _settle(qapp, view)
+        assert view.screen_card.minimumWidth() == own_min
+        assert not view.controls_card.isHidden()
+    finally:
+        _close_view(tab, view)
+
+
 def test_maximize_view_hides_the_controls_and_restore_brings_them_back(qapp):
     tab, view = _control_view(qapp, 1516, 650)
     mirror = tab.mirror_tab
@@ -738,6 +782,7 @@ def test_leaving_the_tab_gives_the_docks_back_but_keeps_the_tab_maximized(qapp):
     dock.setWidget(QWidget())
     win.addDockWidget(Qt.BottomDockWidgetArea, dock)
     win.setCentralWidget(view)
+    win.resize(1300, 760)  # room for the screen and the controls (else they fold)
     win.show()
     _pump(qapp)
     try:

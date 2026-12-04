@@ -16,7 +16,9 @@
 
 ---
 
-> **7.0.0:** a new look with more room for the pages, MobaXterm style: the menus and a compact toolbar share one row, a session tree (connected devices, saved targets in folders, recent sessions) folds to a slim rail while a device is open, device tabs show the device's kind and state, page toolbars fit one row, a two-tone icon set, and an F11 work area; on a 1366 × 768 screen a page gets 1340 × 647 pixels instead of 1076 × 578. Every feature stays, and a program that holds TurboADB needs no change (`ribbon` / `sidebar` are also `toolbar` / `tree`).
+> **7.1.0:** the menu bar has its own row again and the toolbar sits under it; TurboADB is installed from PyPI (`pip install turboadb`).
+>
+> **7.0.0:** a new look with more room for the pages: a session tree with folders and recent sessions, device tabs that show the device and its state, page toolbars on one row, new icons and an F11 work area.
 >
 > **6.8.0:** the screen starts scrcpy as you would start it by hand - only the serial, the display you picked, the window flags and the audio (a head unit's car playback: `--audio-source=playback --audio-dup --require-audio`); no forced OpenGL renderer, bit rate or compatibility profile any more, so an embedded picture keeps moving; audio is on or off and a change restarts the running screen in place; recording is scrcpy's own `--record`; Settings › adb & scrcpy opens in front of Settings.
 >
@@ -77,7 +79,7 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-7.0.0-win64.exe`** from the
+1. Download **`TurboADB-7.1.0-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
@@ -86,11 +88,10 @@ Pick whichever fits — both give you the full GUI.
 
 ### B · With pip — CLI, Python API, and GUI
 
-TurboADB is published on GitHub Releases, not on PyPI, so pip installs the wheel
-attached to the release:
+TurboADB is on PyPI:
 
 ```bash
-pip install https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl
+pip install turboadb
 ```
 
 On Windows this already includes the app: the package carries the same
@@ -100,8 +101,11 @@ replace the packaged file). To run the GUI from the Python code instead — on
 Linux or macOS, for example — add the GUI extra:
 
 ```bash
-pip install "turboadb[gui] @ https://github.com/NVNKENNEDY/turboadb/releases/download/v7.0.0/turboadb-7.0.0-py3-none-any.whl"
+pip install "turboadb[gui]"
 ```
+
+Each [GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest) has
+the same wheel too.
 
 Then use any of: `turboadb-gui` (the app), `turboadb <command>` (the CLI), or
 `import turboadb` (the API). The other optional extras go in the same place:
@@ -163,7 +167,7 @@ abort a run.
 
 ## The app at a glance
 
-- **Top row** — the menus, then the toolbar: **Connect ▾** (connect, save a
+- **Menu bar and toolbar** — the menus, and under them the toolbar: **Connect ▾** (connect, save a
   target, discover Wi-Fi devices, pair, restart ADB), **New target**,
   **Discover**, **Pair**, **Run on all**, **ADB server ▾** (deploy to remote
   machines, share this PC's devices, stop sharing), **Tools ▾** (check for
