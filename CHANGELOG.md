@@ -3,6 +3,30 @@
 All notable changes are recorded here. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 7.1.1
+
+### Fixed
+
+- **A head unit's IVI Displays page no longer sets the window's minimum
+  height.** Its display tiles, two rows of them, were the minimum height of
+  TurboADB's whole window as soon as a head unit's tab was open: about 720 px
+  for the page alone (6.8.0: 734 px), so with the menus, the toolbar and the
+  status bar the window could not fit a 1366 × 768 screen. The tiles now scroll
+  when the window is shorter (or narrower) than they need, and the window's
+  minimum is that of a phone's tab: 676 × 340 of TurboADB's pixels inside a host
+  program, measured with a head unit's tab open.
+- **A running display's screen stays inside the page while it scrolls.**
+  scrcpy's window lies over its tile in a window of its own; it is now cut to
+  the part of the tile that shows, hidden while the tile is out of sight, and
+  whole again once the tile is back in view.
+
+### For a program that holds TurboADB
+
+- Nothing changes in the control API, its events, the page and part names or
+  `turboadb.embed` / `turboadb.embed_qt`. The `min_size` event reports the
+  smaller minimum (676 × 340 at 100 % with a head unit's tab open; 7.1.0:
+  676 × 723).
+
 ## 7.1.0
 
 ### Changed

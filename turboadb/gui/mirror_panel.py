@@ -20,7 +20,7 @@ import time
 from PyQt5.QtCore import (
     Qt, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, QThread, pyqtSignal, QTimer
 )
-from PyQt5.QtGui import QColor, QKeySequence, QPainter, QPen
+from PyQt5.QtGui import QColor, QKeySequence, QPainter, QPen, QRegion
 from PyQt5.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -2292,8 +2292,22 @@ class MirrorPanel(QWidget):
         if self._video_host is not None and self._child_hwnd:
             self._place_timer.start()
 
+    def shown_part(self) -> QRect:
+        """The part of the container that shows, in its own coordinates: all
+        of it, unless a page that scrolls (the IVI Displays tab) has moved
+        some of it out of sight."""
+        rect = QRect(QPoint(0, 0), self.container.size())
+        widget = self.container.parentWidget()
+        while widget is not None and not widget.isWindow():
+            rect = rect.intersected(QRect(self.container.mapFrom(widget, QPoint(0, 0)), widget.size()))
+            widget = widget.parentWidget()
+        return rect
+
     def _place_video_host(self) -> None:
-        """Lay the host exactly over the container."""
+        """Lay the host exactly over the container, cut to the part of the
+        container that shows: scrcpy's window is not part of the page, so a
+        page that scrolls would otherwise leave it drawn over the page's
+        toolbar or beyond it (7.1.1)."""
         host = self._video_host
         if host is None:
             return
@@ -2301,6 +2315,18 @@ class MirrorPanel(QWidget):
         area = QRect(self.container.mapTo(self.window(), QPoint(0, 0)), self.container.size())
         if host.geometry() != area:
             host.setGeometry(area)
+        shown = self.shown_part()
+        if shown.isEmpty():
+            if not host.isHidden():
+                host.hide()  # scrolled out of sight
+            return
+        if shown == QRect(QPoint(0, 0), self.container.size()):
+            if not host.mask().isEmpty():
+                host.clearMask()
+        elif host.mask() != QRegion(shown):
+            host.setMask(QRegion(shown))
+        if host.isHidden() and bool(self._child_hwnd) and self.isVisible():
+            host.show()  # scrolled back into sight
 
     def _sync_video_host(self) -> None:
         """Show or hide scrcpy's window, once the page around it has painted.
@@ -2312,7 +2338,7 @@ class MirrorPanel(QWidget):
         host = self._video_host
         if host is None or self._closing:
             return
-        wanted = bool(self._child_hwnd) and self.isVisible()
+        wanted = bool(self._child_hwnd) and self.isVisible() and not self.shown_part().isEmpty()
         if wanted == (not host.isHidden()):
             if wanted:
                 self._place_video_host()

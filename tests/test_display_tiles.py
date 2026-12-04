@@ -126,3 +126,81 @@ def test_on_windows_a_tile_embeds_scrcpy(qapp, monkeypatch):
         assert all(tile.panel._backend_override is None for tile in wall._tiles)
     finally:
         _close(qapp, wall)
+
+
+# ---- 7.1.1: the tiles scroll; a screen window is cut to what shows ------------
+FOUR = DISPLAYS + [{"id": 3, "size": "1280x720", "name": "Passenger"},
+                   {"id": 4, "size": "800x480", "name": "Rear"}]
+
+
+def test_the_tiles_do_not_set_the_windows_minimum_height(qapp, screens):
+    """A head unit's tiles needed about 720 px of height, and that was the
+    minimum of TurboADB's whole window (taller than a 768 px screen leaves).
+    In a scroll area they need what the tab's toolbar and a little room do."""
+    wall = _wall(qapp, FOUR)
+    try:
+        assert wall.scroll.widget() is wall.body
+        assert wall.minimumSizeHint().height() < 250
+        wall.resize(1200, 300)  # shorter than the tiles need: they scroll
+        for _ in range(20):
+            qapp.processEvents()
+        wall._relayout()
+        assert wall.body.minimumSizeHint().height() > wall.scroll.viewport().height()
+        assert wall.scroll.verticalScrollBar().maximum() > 0
+    finally:
+        _close(qapp, wall)
+
+
+def test_a_screen_window_is_cut_to_the_part_of_its_tile_that_shows(qapp, screens):
+    """scrcpy's window lies over the tile in a window of its own: scrolled half
+    out of sight, the tile's screen window is masked to what shows; scrolled
+    away it hides, and back in view it shows whole again."""
+    from PyQt5.QtCore import QPoint, QRect
+    from PyQt5.QtGui import QRegion
+    from PyQt5.QtWidgets import QWidget
+
+    wall = _wall(qapp, FOUR)
+    panel = None
+    try:
+        wall.resize(1200, 300)
+        for _ in range(20):
+            qapp.processEvents()
+        wall._relayout()
+        for _ in range(10):
+            qapp.processEvents()
+        panel = wall._tiles[-1].panel  # a tile of the last row
+        host = QWidget(wall.window())
+        panel._video_host, panel._child_hwnd = host, 1  # as if scrcpy were embedded
+        host.show()
+        bar = wall.scroll.verticalScrollBar()
+        full = QRect(QPoint(0, 0), panel.container.size())
+        top = panel.container.mapTo(wall.body, QPoint(0, 0)).y()
+        view = wall.scroll.viewport().height()
+
+        # the visible area's lower edge through the middle of the screen
+        bar.setValue(max(0, top + full.height() // 2 - view))
+        qapp.processEvents()
+        panel._place_video_host()
+        shown = panel.shown_part()
+        assert not shown.isEmpty() and shown != full
+        assert shown.height() < full.height() and shown.top() == 0
+        assert host.mask() == QRegion(shown) and not host.isHidden()
+
+        # scrolled so the screen is wholly out of sight: it hides
+        bar.setValue(min(bar.maximum(), top + full.height() + 40))
+        qapp.processEvents()
+        panel._place_video_host()
+        if panel.shown_part().isEmpty():
+            assert host.isHidden()
+
+        # back with the whole screen in view (both ways: the tiles are wider
+        # than the view too, so the page also scrolls sideways): no mask
+        wall.scroll.ensureWidgetVisible(panel.container, 0, 0)
+        qapp.processEvents()
+        panel._place_video_host()
+        assert panel.shown_part() == full
+        assert host.mask().isEmpty() and not host.isHidden()
+    finally:
+        if panel is not None:
+            panel._video_host, panel._child_hwnd = None, 0
+        _close(qapp, wall)

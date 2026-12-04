@@ -30,6 +30,7 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QShortcut,
     QVBoxLayout,
     QWidget,
@@ -235,10 +236,20 @@ class DisplayWall(QWidget):
         lay.addWidget(bar_w)
 
         self.body = QWidget()
+        self.body.setObjectName("displayWallBody")
         self.grid = QGridLayout(self.body)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(8)
-        lay.addWidget(self.body, 1)
+        # 7.1.1: the tiles scroll when the tab is shorter (or narrower) than
+        # they need.  Laid out directly, their two rows were the minimum height
+        # of TurboADB's whole window as soon as a head unit's tab was open
+        # (about 720 px: taller than a 768 px screen leaves).
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("displayWallScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(self.body)
+        lay.addWidget(self.scroll, 1)
 
         self.empty = QLabel("Looking for this device's displays…")
         self.empty.setObjectName("emptyState")
@@ -558,8 +569,9 @@ class DisplayWall(QWidget):
         if not shown:
             return
         aspect = sum(tile.aspect() for tile in shown) / len(shown)
+        room = self.scroll.viewport()  # what shows; the body may be taller
         cols = best_columns(
-            len(shown), self.body.width(), self.body.height(), aspect, self._tile_header()
+            len(shown), room.width(), room.height(), aspect, self._tile_header()
         )
         order = [id(tile) for tile in shown]
         if cols == self._columns and order == self._placed:

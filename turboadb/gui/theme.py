@@ -1175,6 +1175,8 @@ def stylesheet(name: str = "dark") -> str:
     QLabel#settingsHint, QLabel#mutedHint {{ color: {c["dim"]}; font-size: 8.5pt; }}
     /* Settings pages scroll inside the dialog: no frame, and the viewport and
        body show the dialog's own fill instead of painting a second slab. */
+    QScrollArea#displayWallScroll, QScrollArea#displayWallScroll > QWidget,
+    QWidget#displayWallBody {{ background: transparent; border: none; }}
     QScrollArea#settingsPageScroll, QScrollArea#settingsPageScroll > QWidget,
     QWidget#settingsPageBody {{ background: transparent; border: none; }}
     QLabel#sidebarSection {{

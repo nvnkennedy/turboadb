@@ -16,6 +16,8 @@
 
 ---
 
+> **7.1.1:** a head unit's IVI Displays page scrolls when the window is short, so TurboADB fits a 1366 × 768 laptop screen with a head unit open; a running display's screen stays inside the page while it scrolls.
+>
 > **7.1.0:** the menu bar has its own row again and the toolbar sits under it; TurboADB is installed from PyPI (`pip install turboadb`).
 >
 > **7.0.0:** a new look with more room for the pages: a session tree with folders and recent sessions, device tabs that show the device and its state, page toolbars on one row, new icons and an F11 work area.
@@ -79,7 +81,7 @@ Pick whichever fits — both give you the full GUI.
 
 ### A · Windows app — no Python needed
 
-1. Download **`TurboADB-7.1.0-win64.exe`** from the
+1. Download **`TurboADB-7.1.1-win64.exe`** from the
    **[latest GitHub Release](https://github.com/NVNKENNEDY/turboadb/releases/latest)**
    (also linked from the [website](https://nvnkennedy.github.io/turboadb/)).
 2. Double-click it. The first run installs `adb` and `scrcpy` through winget, with
