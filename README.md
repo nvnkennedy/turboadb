@@ -16,6 +16,9 @@
 
 ---
 
+> [!IMPORTANT]
+> **TurboADB is now [ADB Central](https://github.com/NVNKENNEDY/adbcentral)**, its successor: `pip install adbcentral`, or the Windows app from its [releases](https://github.com/NVNKENNEDY/adbcentral/releases/latest). This repository is archived; TurboADB 7.1.1 stays available as it is.
+
 > **7.1.1:** a head unit's IVI Displays page scrolls when the window is short, so TurboADB fits a 1366 × 768 laptop screen with a head unit open; a running display's screen stays inside the page while it scrolls.
 >
 > **7.1.0:** the menu bar has its own row again and the toolbar sits under it; TurboADB is installed from PyPI (`pip install turboadb`).
